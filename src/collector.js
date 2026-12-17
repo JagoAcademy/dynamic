@@ -2,9 +2,17 @@ import { supabase } from './supabase.js';
 
 // === STATE MANAGEMENT ===
 let globalTasks = [];
-let filteredTasks = []; 
+let filteredTasks = [];
 let currentTaskPage = 1;
 const tasksPerPage = 12;
+
+// Cache lazy-loading detail debitur agar pindah halaman tidak query ulang
+const debiturCache = new Map();
+const DETAIL_CHUNK_SIZE = 80; // aman dari batas panjang URL PostgREST untuk UUID
+let activeRenderToken = 0;
+let activeSearchToken = 0;
+let searchDebounceTimer = null;
+
 
 // Cek Sesi Login
 if (localStorage.getItem('logged_in') !== 'true' || localStorage.getItem('user_role') !== 'collector') {
@@ -160,64 +168,182 @@ function getDebiturFullAddress(db, contactInfo) {
 // ==========================================
 // 1. TARIK DATA DARI SUPABASE
 // ==========================================
+function escapeHtmlText(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function getTaskCacheKey(task) {
+    return `${task.sumber_tabel || 'excel_debitur'}:${String(task.debitur_id)}`;
+}
+
+function attachDebiturMeta(task, debiturDetail) {
+    if (!debiturDetail) {
+        task.detail_debitur = null;
+        task.search_name = '';
+        task._detailMissing = true;
+        return;
+    }
+    const dName = getDebiturName(debiturDetail, task.sumber_tabel);
+    const cInfo = task.sumber_tabel === 'excel_debitur' ? debiturDetail.debitur : debiturDetail.contact_info;
+    const dNo = getDebiturCardOrAccountNo(debiturDetail, cInfo);
+
+    task.detail_debitur = debiturDetail;
+    task.search_name = `${String(dName).toLowerCase()} ${String(dNo).toLowerCase()}`;
+    task._detailMissing = false;
+}
+
+async function fetchAllAssignments(userId) {
+    let allData = [];
+    let from = 0;
+    const step = 1000;
+    let totalCount = null;
+
+    while (true) {
+        const selectOpts = totalCount === null ? { count: 'exact' } : {};
+        const { data, error, count } = await supabase
+            .from('penugasan_kolektor')
+            .select('*', selectOpts)
+            .eq('collector_id', userId)
+            .order('id', { ascending: true })
+            .range(from, from + step - 1);
+
+        if (error) throw error;
+        if (totalCount === null && typeof count === 'number') totalCount = count;
+
+        if (data && data.length > 0) {
+            allData = allData.concat(data);
+            from += data.length;
+            if (totalCount !== null && allData.length >= totalCount) break;
+            if (totalCount === null && data.length < step) break;
+        } else {
+            break;
+        }
+    }
+    return allData;
+}
+
+async function ensureDetailsLoaded(tasks, { onProgress = null, shouldAbort = null } = {}) {
+    const missingByTable = new Map();
+    const tasksNeedingAttach = [];
+
+    for (const task of tasks) {
+        const key = getTaskCacheKey(task);
+        if (debiturCache.has(key)) {
+            if (!task.detail_debitur && !task._detailMissing) {
+                attachDebiturMeta(task, debiturCache.get(key));
+            }
+            continue;
+        }
+        tasksNeedingAttach.push(task);
+        if (!task.sumber_tabel || !task.debitur_id) {
+            debiturCache.set(key, null);
+            continue;
+        }
+        if (!missingByTable.has(task.sumber_tabel)) {
+            missingByTable.set(task.sumber_tabel, new Set());
+        }
+        missingByTable.get(task.sumber_tabel).add(String(task.debitur_id));
+    }
+
+    let totalUnique = 0;
+    for (const idSet of missingByTable.values()) totalUnique += idSet.size;
+    let fetchedUnique = 0;
+
+    for (const [tableName, idSet] of missingByTable.entries()) {
+        const ids = Array.from(idSet);
+        for (let i = 0; i < ids.length; i += DETAIL_CHUNK_SIZE) {
+            if (typeof shouldAbort === 'function' && shouldAbort()) return false;
+
+            const chunkIds = ids.slice(i, i + DETAIL_CHUNK_SIZE);
+            const { data, error } = await supabase
+                .from(tableName)
+                .select('*')
+                .in('id', chunkIds);
+
+            if (error) throw error;
+
+            const foundMap = new Map();
+            for (const row of (data || [])) {
+                foundMap.set(String(row.id), row);
+            }
+            for (const id of chunkIds) {
+                debiturCache.set(`${tableName}:${String(id)}`, foundMap.get(String(id)) || null);
+            }
+
+            fetchedUnique += chunkIds.length;
+            if (typeof onProgress === 'function') {
+                onProgress(fetchedUnique, totalUnique);
+            }
+        }
+    }
+
+    for (const task of tasksNeedingAttach) {
+        const key = getTaskCacheKey(task);
+        if (debiturCache.has(key)) {
+            attachDebiturMeta(task, debiturCache.get(key));
+        }
+    }
+    return true;
+}
+
 async function loadCollectorTasks() {
     const userId = localStorage.getItem('user_id');
     const taskList = document.getElementById('task-list');
     const pagWrapper = document.getElementById('pagination-wrapper');
 
     try {
-        const { data: assignments, error: assignError } = await supabase
-            .from('penugasan_kolektor')
-            .select('*')
-            .eq('collector_id', userId);
-
-        if (assignError) throw assignError;
+        const assignments = await fetchAllAssignments(userId);
 
         if (!assignments || assignments.length === 0) {
-            document.getElementById('badgeTugasCount').innerText = `0 Kasus`;
+            globalTasks = [];
+            filteredTasks = [];
+            document.getElementById('badgeTugasCount').innerText = `0 KASUS`;
             taskList.innerHTML = `<div class="col-span-full p-8 text-center text-slate-400 font-bold text-sm bg-white rounded-2xl border border-slate-200">Belum ada tugas penagihan untuk Anda.</div>`;
             pagWrapper.classList.add('hidden');
             return;
         }
 
-        let finalTasks = [];
-        
-        for (const task of assignments) {
-            const { data: debiturDetail, error: detailError } = await supabase
-                .from(task.sumber_tabel)
-                .select('*')
-                .eq('id', task.debitur_id)
-                .single();
-             
-            if (!detailError && debiturDetail) {
-                const dName = getDebiturName(debiturDetail, task.sumber_tabel);
-                const cInfo = task.sumber_tabel === 'excel_debitur' ? debiturDetail.debitur : debiturDetail.contact_info;
-                const dNo = getDebiturCardOrAccountNo(debiturDetail, cInfo);
-                
-                finalTasks.push({ 
-                    ...task, 
-                    detail_debitur: debiturDetail, 
-                    search_name: `${String(dName).toLowerCase()} ${String(dNo).toLowerCase()}`
-                });
+        const finalTasks = assignments.map(task => {
+            const cached = debiturCache.get(getTaskCacheKey(task));
+            const item = {
+                ...task,
+                detail_debitur: null,
+                search_name: '',
+                _detailMissing: false
+            };
+            if (cached !== undefined) {
+                attachDebiturMeta(item, cached);
             }
-        }
+            return item;
+        });
 
         finalTasks.sort((a, b) => {
             if (a.status === 'Ditugaskan' && b.status !== 'Ditugaskan') return -1;
             if (a.status !== 'Ditugaskan' && b.status === 'Ditugaskan') return 1;
-            return new Date(a.tenggat_waktu) - new Date(b.tenggat_waktu);
+            const ta = a.tenggat_waktu ? new Date(a.tenggat_waktu).getTime() : Infinity;
+            const tb = b.tenggat_waktu ? new Date(b.tenggat_waktu).getTime() : Infinity;
+            return (isNaN(ta) ? Infinity : ta) - (isNaN(tb) ? Infinity : tb);
         });
 
         globalTasks = finalTasks;
         filteredTasks = [...finalTasks];
         currentTaskPage = 1;
-        
-        renderTaskPage();
+
+        const searchEl = document.getElementById('searchClient');
+        if (searchEl) searchEl.value = '';
+
+        await renderTaskPage();
 
     } catch (err) {
-        taskList.innerHTML = `<div class="col-span-full p-8 text-center text-red-500 font-bold text-sm bg-white rounded-2xl border border-slate-200">Error Load: ${err.message}</div>`;
+        taskList.innerHTML = `<div class="col-span-full p-8 text-center text-red-500 font-bold text-sm bg-white rounded-2xl border border-slate-200">Error Load: ${escapeHtmlText(err.message)}</div>`;
     }
 }
+
 
 // ==========================================
 // FUNGSI PEMBANTU (BACKGROUND CARD & BADGE)
@@ -251,35 +377,77 @@ function getStatusBadge(status) {
 // 2. PAGINATION & RENDER KARTU TUGAS
 // ==========================================
 window.prevTaskPage = function() {
-    if (currentTaskPage > 1) { 
-        currentTaskPage--; 
-        renderTaskPage(); 
+    if (currentTaskPage > 1) {
+        currentTaskPage--;
+        renderTaskPage();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 }
 
 window.nextTaskPage = function() {
     const maxPage = Math.ceil(filteredTasks.length / tasksPerPage);
-    if (currentTaskPage < maxPage) { 
-        currentTaskPage++; 
-        renderTaskPage(); 
+    if (currentTaskPage < maxPage) {
+        currentTaskPage++;
+        renderTaskPage();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 }
 
 window.filterLocalTasks = function() {
-    const keyword = document.getElementById('searchClient').value.toLowerCase();
-    
-    filteredTasks = globalTasks.filter(t => 
-        t.search_name.includes(keyword) || 
-        (t.detail_debitur.client && t.detail_debitur.client.toLowerCase().includes(keyword)) ||
-        (t.detail_debitur.kecamatan && t.detail_debitur.kecamatan.toLowerCase().includes(keyword)) ||
-        (t.status && t.status.toLowerCase().includes(keyword))
-    );
-    
-    currentTaskPage = 1;
-    renderTaskPage();
+    const keyword = (document.getElementById('searchClient')?.value || '').trim().toLowerCase();
+    const container = document.getElementById('task-list');
+    const pagWrapper = document.getElementById('pagination-wrapper');
+
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+
+    if (!keyword) {
+        activeSearchToken++;
+        filteredTasks = [...globalTasks];
+        currentTaskPage = 1;
+        renderTaskPage();
+        return;
+    }
+
+    const hasUncached = globalTasks.some(t => !debiturCache.has(getTaskCacheKey(t)));
+    if (hasUncached) {
+        pagWrapper.classList.add('hidden');
+        container.innerHTML = `<div class="col-span-full p-8 text-center text-slate-400 font-bold text-sm bg-white rounded-2xl border border-slate-200">⏳ Menyiapkan pencarian "${escapeHtmlText(keyword)}"...</div>`;
+    }
+
+    searchDebounceTimer = setTimeout(async () => {
+        const myToken = ++activeSearchToken;
+
+        try {
+            if (hasUncached) {
+                const completed = await ensureDetailsLoaded(globalTasks, {
+                    shouldAbort: () => myToken !== activeSearchToken,
+                    onProgress: (done, total) => {
+                        if (myToken !== activeSearchToken) return;
+                        container.innerHTML = `<div class="col-span-full p-8 text-center text-slate-400 font-bold text-sm bg-white rounded-2xl border border-slate-200">⏳ Memuat indeks pencarian "${escapeHtmlText(keyword)}" (${done}/${total} data)...</div>`;
+                    }
+                });
+                if (!completed || myToken !== activeSearchToken) return;
+            }
+
+            filteredTasks = globalTasks.filter(t => {
+                const db = t.detail_debitur || {};
+                return (t.search_name || '').includes(keyword) ||
+                    (db.client && String(db.client).toLowerCase().includes(keyword)) ||
+                    (db.kecamatan && String(db.kecamatan).toLowerCase().includes(keyword)) ||
+                    (t.status && String(t.status).toLowerCase().includes(keyword));
+            });
+
+            currentTaskPage = 1;
+            await renderTaskPage();
+        } catch (err) {
+            if (myToken !== activeSearchToken) return;
+            container.innerHTML = `<div class="col-span-full p-8 text-center text-red-500 font-bold text-sm bg-white rounded-2xl border border-slate-200">Gagal mencari data: ${escapeHtmlText(err.message)}</div>`;
+        }
+    }, 350);
 }
 
-function renderTaskPage() {
+async function renderTaskPage() {
+    const myRenderToken = ++activeRenderToken;
     const container = document.getElementById('task-list');
     const badgeCount = document.getElementById('badgeTugasCount');
     const pageInfo = document.getElementById('pageInfoTugas');
@@ -297,28 +465,61 @@ function renderTaskPage() {
     }
 
     pagWrapper.classList.remove('hidden');
-    
+
     const maxPage = Math.ceil(totalTasks / tasksPerPage);
+    if (currentTaskPage > maxPage) currentTaskPage = maxPage;
+    if (currentTaskPage < 1) currentTaskPage = 1;
+
     const startIdx = (currentTaskPage - 1) * tasksPerPage;
     const endIdx = Math.min(startIdx + tasksPerPage, totalTasks);
     const paginatedData = filteredTasks.slice(startIdx, endIdx);
 
     pageInfo.innerText = `HALAMAN ${currentTaskPage} DARI ${maxPage}`;
+    btnPrev.disabled = true;
+    btnNext.disabled = true;
+
+    const needFetch = paginatedData.some(t => !debiturCache.has(getTaskCacheKey(t)));
+    if (needFetch) {
+        container.innerHTML = `<div class="col-span-full p-8 text-center text-slate-400 font-bold text-sm bg-white rounded-2xl border border-slate-200">⏳ Memuat halaman ${currentTaskPage} (${startIdx + 1}–${endIdx} dari ${totalTasks})...</div>`;
+        try {
+            await ensureDetailsLoaded(paginatedData);
+        } catch (err) {
+            if (myRenderToken !== activeRenderToken) return;
+            container.innerHTML = `<div class="col-span-full p-8 text-center text-red-500 font-bold text-sm bg-white rounded-2xl border border-slate-200">Gagal memuat halaman ${currentTaskPage}: ${escapeHtmlText(err.message)}</div>`;
+            btnPrev.disabled = currentTaskPage === 1;
+            btnNext.disabled = currentTaskPage === maxPage;
+            return;
+        }
+        if (myRenderToken !== activeRenderToken) return;
+    }
+
     btnPrev.disabled = currentTaskPage === 1;
     btnNext.disabled = currentTaskPage === maxPage;
 
     container.innerHTML = paginatedData.map((task) => {
         const db = task.detail_debitur;
+        if (!db) {
+            return `
+                <div class="bg-slate-50 p-5 rounded-2xl border border-slate-200 flex flex-col justify-between">
+                    <div class="flex justify-between items-start mb-2">
+                        <span class="text-[9px] font-black text-slate-400 bg-slate-100 px-2 py-0.5 rounded uppercase tracking-widest border border-slate-200">DATA DIHAPUS</span>
+                        ${getStatusBadge(task.status)}
+                    </div>
+                    <p class="text-xs font-bold text-slate-500">Data debitur ini sudah tidak tersedia di master database.</p>
+                </div>
+            `;
+        }
+
         const namaDebitur = getDebiturName(db, task.sumber_tabel);
         const contactInfo = task.sumber_tabel === 'excel_debitur' ? db.debitur : db.contact_info;
         const noKartuDebitur = getDebiturCardOrAccountNo(db, contactInfo);
-        
+
         const numericAmount = getDebiturAmount(contactInfo);
         const formatRp = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(numericAmount);
-        
+
         const wa = getDebiturPhone(contactInfo);
         const linkWa = wa ? `https://wa.me/${wa.replace(/\D/g, '').replace(/^0/, '62')}` : '#';
-        
+
         const kelDisplay = db.kelurahan || (contactInfo && isValidVal(contactInfo['KEL']) ? contactInfo['KEL'] : '');
         const kecDisplay = db.kecamatan || (contactInfo && isValidVal(contactInfo['KEC']) ? contactInfo['KEC'] : '');
         const kotaDisplay = db.kota_kabupaten || (contactInfo && isValidVal(contactInfo['KOTA']) ? contactInfo['KOTA'] : '');
@@ -333,9 +534,9 @@ function renderTaskPage() {
         const badgeStatus = getStatusBadge(task.status);
         const isDikerjakan = task.status !== 'Ditugaskan';
         const btnText = isDikerjakan ? 'Edit ✏️' : 'Eksekusi ⚡';
-        
-        const btnStyle = isDikerjakan 
-            ? 'bg-slate-700 hover:bg-slate-800 border-slate-800' 
+
+        const btnStyle = isDikerjakan
+            ? 'bg-slate-700 hover:bg-slate-800 border-slate-800'
             : 'bg-[#E65C00] hover:bg-orange-600 border-orange-700';
 
         const cardBgClass = getCardBackground(task.status);
@@ -354,9 +555,9 @@ function renderTaskPage() {
                     <span class="text-[9px] font-black text-slate-500 uppercase tracking-wider shrink-0">💳 No. Kartu / Debitur</span>
                     <span class="text-[11px] font-black text-[#0B1B3D] tracking-wide truncate">${noKartuDebitur}</span>
                 </div>
-                
+
                 <h3 class="font-black text-[#0B1B3D] text-[15px] uppercase leading-tight mb-1">${namaDebitur}</h3>
-                
+
                 <div class="flex justify-between items-center mt-3 border-t border-slate-100 pt-3 mb-4 flex-1">
                     <div>
                         <p class="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-0.5">Total Tagihan</p>
@@ -382,6 +583,18 @@ function renderTaskPage() {
             </div>
         `;
     }).join('');
+
+    // Prefetch diam-diam 12 data halaman berikutnya agar tombol Next terasa instan
+    if (currentTaskPage < maxPage) {
+        const nextSlice = filteredTasks.slice(endIdx, Math.min(endIdx + tasksPerPage, totalTasks));
+        const nextNeedsFetch = nextSlice.some(t => !debiturCache.has(getTaskCacheKey(t)));
+        if (nextNeedsFetch) {
+            setTimeout(() => {
+                if (myRenderToken !== activeRenderToken) return;
+                ensureDetailsLoaded(nextSlice).catch(() => {});
+            }, 250);
+        }
+    }
 }
 
 
