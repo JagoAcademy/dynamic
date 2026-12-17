@@ -28,6 +28,23 @@ let masterFilteredData = [];
 let masterCurrentPage = 1;
 const itemsPerPage = 12;
 
+let globalHistory = [];
+let globalDailyLogs = [];
+let debiturById = new Map();
+let collectorById = new Map();
+let historyByDebiturId = new Map();
+
+let monViewMode = 'aktif';
+let monFilteredData = [];
+let monCurrentPage = 1;
+const monPerPage = 15;
+let histFilteredData = [];
+let histCurrentPage = 1;
+const histPerPage = 20;
+let historyTableReady = true;
+let dailyLogsTableReady = true;
+
+
 // Cek Sesi Login
 if (localStorage.getItem('logged_in') !== 'true' || localStorage.getItem('user_role') !== 'admin') {
   window.location.href = 'login.html';
@@ -954,6 +971,132 @@ function matchCollectorByFC(fcRaw) {
 }
 
 // =========================================
+// HELPER FITUR BARU (START/END, DISKON, KATEGORI, ESCAPE)
+// =========================================
+function escapeAttr(str) {
+    return String(str === undefined || str === null ? '' : str)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '&quot;')
+        .replace(/\r?\n/g, ' ');
+}
+
+function getLocalISODate(d = new Date()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatDateIndoShort(val) {
+    if (!val) return '-';
+    const s = String(val).trim();
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    const dt = new Date(s);
+    if (!isNaN(dt.getTime())) {
+        return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
+    }
+    return s;
+}
+
+function formatDateTimeIndo(val) {
+    if (!val) return '-';
+    const dt = new Date(val);
+    if (isNaN(dt.getTime())) return String(val);
+    return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/\./g, ':');
+}
+
+function extractStartEnd(rawData) {
+    const data = (rawData && typeof rawData === 'object') ? rawData : {};
+    const keys = Object.keys(data);
+    const startKey = keys.find(k => /^(start|start\s*date|tgl\s*start|tanggal\s*start)$/i.test(normalizeKeyForMatch(k)));
+    const endKey = keys.find(k => /^(end|end\s*date|tgl\s*end|tanggal\s*end)$/i.test(normalizeKeyForMatch(k)));
+    const startVal = (startKey && isValidCell(data[startKey])) ? (formatDateDisplayValue(data[startKey]) || String(data[startKey]).trim()) : '-';
+    const endVal = (endKey && isValidCell(data[endKey])) ? (formatDateDisplayValue(data[endKey]) || String(data[endKey]).trim()) : '-';
+    return { start: startVal, end: endVal, startKey, endKey, hasAny: startVal !== '-' || endVal !== '-' };
+}
+
+function isTaskNewThisMonth(task) {
+    if (!task) return false;
+    const kat = String(task.kategori_penugasan || 'Baru').trim().toLowerCase();
+    if (kat === 'perpanjang' || kat === 'sudah cicil') return false;
+    if (!task.created_at) return false;
+    const dt = new Date(task.created_at);
+    if (isNaN(dt.getTime())) return false;
+    const now = new Date();
+    return dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth();
+}
+
+function getKategoriBadgeHtml(task) {
+    if (!task) return '';
+    const kat = String(task.kategori_penugasan || '').trim().toLowerCase();
+    const stat = String(task.status || '').toLowerCase();
+    if (kat === 'sudah cicil' || stat.includes('sebagian') || stat.includes('cicil')) {
+        return `<span class="text-[9px] font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded uppercase tracking-wider border border-blue-200">💸 Sudah Cicil</span>`;
+    }
+    if (kat === 'perpanjang') {
+        return `<span class="text-[9px] font-black text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded uppercase tracking-wider border border-indigo-200">🔄 Perpanjang</span>`;
+    }
+    if (isTaskNewThisMonth(task)) {
+        return `<span class="text-[9px] font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded uppercase tracking-wider border border-emerald-200">🆕 Baru</span>`;
+    }
+    return '';
+}
+
+function hasLunasDiskon(db) {
+    if (!db) return false;
+    const hasNom = db.lunas_diskon_nominal !== null && db.lunas_diskon_nominal !== undefined && String(db.lunas_diskon_nominal).trim() !== '' && Number(db.lunas_diskon_nominal) > 0;
+    const hasKet = db.lunas_diskon_keterangan !== null && db.lunas_diskon_keterangan !== undefined && String(db.lunas_diskon_keterangan).trim() !== '';
+    return hasNom || hasKet;
+}
+
+function buildDiskonBadgeHtml(db) {
+    if (!hasLunasDiskon(db)) return '';
+    const nom = (db.lunas_diskon_nominal !== null && db.lunas_diskon_nominal !== undefined && Number(db.lunas_diskon_nominal) > 0)
+        ? formatRupiahDisplay(db.lunas_diskon_nominal)
+        : '';
+    const ket = db.lunas_diskon_keterangan ? String(db.lunas_diskon_keterangan).trim() : '';
+    return `<div class="mt-2 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 text-[10px] leading-snug"><span class="font-black text-emerald-700 uppercase">🏷️ Lunas Diskon${nom ? ': ' + escapeHtmlText(nom) : ''}</span>${ket ? `<span class="block text-emerald-800 font-semibold mt-0.5">${escapeHtmlText(ket)}</span>` : ''}</div>`;
+}
+
+function buildStartEndStripHtml(rawData, tenggatWaktu = null) {
+    const se = extractStartEnd(rawData);
+    const hasTenggat = Boolean(tenggatWaktu);
+    if (!se.hasAny && !hasTenggat) return '';
+    return `<div class="mt-1.5 flex flex-wrap gap-1.5 text-[9px] font-black">` +
+        (se.hasAny ? `<span class="bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded">📅 Start: ${escapeHtmlText(se.start)}</span><span class="bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded">🏁 End: ${escapeHtmlText(se.end)}</span>` : '') +
+        (hasTenggat ? `<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded">🔄 Perpanjang s/d: ${escapeHtmlText(formatDateIndoShort(tenggatWaktu))}</span>` : '') +
+    `</div>`;
+}
+
+window.formatRupiahInputAdmin = function(input) {
+    let val = input.value.replace(/\D/g, '');
+    if (val !== '') val = new Intl.NumberFormat('id-ID').format(val);
+    input.value = val;
+};
+
+async function fetchOptionalTableRows(tableName) {
+    let allData = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        const { data, error } = await supabase
+            .from(tableName)
+            .select('*')
+            .order('created_at', { ascending: false })
+            .range(from, from + step - 1);
+        if (error) throw error;
+        if (data && data.length > 0) {
+            allData = allData.concat(data);
+            from += data.length;
+            if (data.length < step) break;
+        } else {
+            break;
+        }
+    }
+    return allData;
+}
+
+
+// =========================================
 // FUNGSI BYPASS LIMIT 1000 SUPABASE (LOOP FETCH)
 // =========================================
 async function fetchAllRows(tableName) {
@@ -996,26 +1139,57 @@ async function fetchAllData() {
     try {
         const resExc = await fetchAllRows('excel_debitur');
         const resPen = await fetchAllRows('penugasan_kolektor');
-        
+
         const { data: resCol, error: errCol } = await supabase.from('users').select('*').eq('role', 'collector').order('created_at', { ascending: false });
         if (errCol) throw errCol;
+
+        try {
+            globalHistory = await fetchOptionalTableRows('penugasan_history');
+            historyTableReady = true;
+        } catch (hErr) {
+            globalHistory = [];
+            historyTableReady = false;
+            console.warn('Tabel penugasan_history belum siap:', hErr.message);
+        }
+
+        try {
+            globalDailyLogs = await fetchOptionalTableRows('daily_logs');
+            dailyLogsTableReady = true;
+        } catch (dErr) {
+            globalDailyLogs = [];
+            dailyLogsTableReady = false;
+            console.warn('Tabel daily_logs belum siap:', dErr.message);
+        }
 
         globalCollectors = resCol || [];
         globalPenugasan = resPen || [];
 
+        collectorById = new Map();
+        for (const c of globalCollectors) collectorById.set(String(c.id), c);
+
+        historyByDebiturId = new Map();
+        for (const h of globalHistory) {
+            const dk = String(h.debitur_id);
+            if (!historyByDebiturId.has(dk)) historyByDebiturId.set(dk, []);
+            historyByDebiturId.get(dk).push(h);
+        }
+
         const normalizedExcel = (resExc || []).map(e => {
             const rawData = e.debitur || {};
             const identity = extractDebiturIdentity(rawData);
-            
+            const se = extractStartEnd(rawData);
+
             const contactInfo = { ...rawData };
             if (identity.nameKey) delete contactInfo[identity.nameKey];
-            
+
             return {
                 ...e,
                 name: identity.name,
                 nik: identity.nik,
                 user_id_card: identity.userIdCard,
                 debitur_id_label: identity.debiturId,
+                start_date: se.start,
+                end_date: se.end,
                 outstanding_amount: getOutstandingAmountFromObj(rawData),
                 contact_info: contactInfo,
                 sumber_tabel: 'excel_debitur'
@@ -1023,10 +1197,12 @@ async function fetchAllData() {
         });
 
         globalDebitur = [...normalizedExcel].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        debiturById = new Map();
+        for (const d of globalDebitur) debiturById.set(String(d.id), d);
 
-        const assignedIds = new Set(globalPenugasan.map(p => p.debitur_id));
-        unassignedDebitur = globalDebitur.filter(d => !assignedIds.has(d.id));
-        
+        const assignedIds = new Set(globalPenugasan.map(p => String(p.debitur_id)));
+        unassignedDebitur = globalDebitur.filter(d => !assignedIds.has(String(d.id)));
+
         selectedAssignSet.clear();
         assignCurrentPage = 1;
         antreanCurrentPage = 1;
@@ -1036,12 +1212,14 @@ async function fetchAllData() {
 
         renderAkunTab();
         populateAssignDropdowns();
-        runAssignFilter(); 
+        runAssignFilter();
         populateMonitorDropdowns();
-        runMonitorFilter(); 
+        runMonitorFilter();
         populateMasterDropdowns();
         runMasterFilter();
         renderAntreanTab();
+        populateDailyLogDropdowns();
+        runDailyLogFilter();
 
     } catch (err) {
         alert("Gagal sinkronisasi data: " + err.message);
@@ -1177,13 +1355,13 @@ window.nextAntreanPage = function() {
 }
 
 function renderAntreanTab() {
-    const listContainer = document.getElementById('antrean-list'); 
+    const listContainer = document.getElementById('antrean-list');
     const totalItems = unassignedDebitur.length;
     document.getElementById('badgeAntreanCount').innerText = `${totalItems} Antrean`;
-    
-    if(totalItems === 0) { 
-        listContainer.innerHTML = '<p class="text-sm text-slate-500 py-4 text-center bg-slate-50 rounded-xl border border-slate-200">Tidak ada kasus menganggur. Semua sudah ditugaskan!</p>'; 
-        return; 
+
+    if(totalItems === 0) {
+        listContainer.innerHTML = '<p class="text-sm text-slate-500 py-4 text-center bg-slate-50 rounded-xl border border-slate-200">Tidak ada kasus menganggur. Semua sudah ditugaskan!</p>';
+        return;
     }
 
     const maxPage = Math.ceil(totalItems / antreanPerPage);
@@ -1192,17 +1370,28 @@ function renderAntreanTab() {
 
     const startIdx = (antreanCurrentPage - 1) * antreanPerPage;
     const paginatedAntrean = unassignedDebitur.slice(startIdx, startIdx + antreanPerPage);
-    
-    const cardsHtml = paginatedAntrean.map(d => `
+
+    const cardsHtml = paginatedAntrean.map(d => {
+        const histCount = (historyByDebiturId.get(String(d.id)) || []).length;
+        return `
         <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-3 hover:border-orange-200 transition-colors">
-           <div class="flex-1">
-              <span class="text-[9px] font-black text-orange-600 uppercase tracking-wider bg-orange-50 px-2 py-0.5 rounded-md mb-1 inline-block">🏢 ${d.client}</span>
-              <h3 class="font-black text-slate-800 text-[13px] uppercase">${d.name}</h3>
+           <div class="flex-1 w-full">
+              <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                 <span class="text-[9px] font-black text-orange-600 uppercase tracking-wider bg-orange-50 px-2 py-0.5 rounded-md">🏢 ${escapeHtmlText(d.client || '-')}</span>
+                 ${histCount > 0 ? `<span class="text-[9px] font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">📜 ${histCount} Riwayat Lama</span>` : ''}
+              </div>
+              <h3 class="font-black text-slate-800 text-[13px] uppercase">${escapeHtmlText(d.name)}</h3>
               <p class="text-[10px] text-slate-500 font-bold mt-0.5">User ID/Kartu: ${escapeHtmlText(d.user_id_card || d.nik)} | Debitur ID: ${escapeHtmlText(d.debitur_id_label || '-')} | Kec. ${escapeHtmlText(d.kecamatan || '-')}${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? ' | OS: ' + formatRupiahDisplay(d.outstanding_amount) : ''}</p>
+              ${buildStartEndStripHtml(d.debitur || d.contact_info)}
+              ${buildDiskonBadgeHtml(d)}
            </div>
-           <span class="text-[9px] bg-slate-100 text-slate-500 font-bold px-3 py-1.5 rounded-lg border border-slate-200">Menunggu Kolektor</span>
-        </div>
-    `).join('');
+           <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" onclick="openDiskonModal('${escapeAttr(d.id)}')" class="text-[9px] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-black px-2.5 py-1.5 rounded-lg border border-emerald-200 uppercase">🏷️ Diskon</button>
+              <button type="button" onclick="openHistoryDebitur('${escapeAttr(d.id)}')" class="text-[9px] bg-blue-50 hover:bg-blue-100 text-blue-700 font-black px-2.5 py-1.5 rounded-lg border border-blue-200 uppercase">📜 History${histCount > 0 ? ` (${histCount})` : ''}</button>
+              <span class="text-[9px] bg-slate-100 text-slate-500 font-bold px-2.5 py-1.5 rounded-lg border border-slate-200">Menunggu Kolektor</span>
+           </div>
+        </div>`;
+    }).join('');
 
     const paginationHtml = `
         <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between gap-3 mt-3">
@@ -1348,6 +1537,8 @@ function renderAssignList() {
           </div>
           <h3 class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight truncate">${escapeHtmlText(d.name)}</h3>
           ${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? `<p class="text-[10px] text-red-600 font-black mt-0.5">OS: ${formatRupiahDisplay(d.outstanding_amount)}</p>` : ''}
+          ${buildStartEndStripHtml(d.debitur || d.contact_info)}
+          ${buildDiskonBadgeHtml(d)}
           <p class="text-[10px] text-slate-500 font-medium mt-1 truncate">📍 ${fullAlamat || '-'}</p>
         </div>
       </label>
@@ -1400,97 +1591,667 @@ window.submitPenugasan = async function() {
 
 
 // =========================================
-// TAB 3: MONITORING
+// TAB 3: MONITORING, HISTORY, KELOLA PENUGASAN & DISKON
 // =========================================
-function populateMonitorDropdowns() { 
-    const sel = document.getElementById('filter_mon_kolektor'); 
-    if(sel) { 
-        sel.innerHTML = '<option value="ALL">Semua Kolektor</option>'; 
-        globalCollectors.forEach(c => sel.innerHTML += `<option value="${c.id}">${c.name}</option>`); 
-    } 
+function populateMonitorDropdowns() {
+    const sel = document.getElementById('filter_mon_kolektor');
+    if (sel) {
+        const prev = sel.value || 'ALL';
+        sel.innerHTML = '<option value="ALL">Semua Kolektor</option>';
+        globalCollectors.forEach(c => { sel.innerHTML += `<option value="${escapeAttr(c.id)}">${escapeHtmlText(c.name)}</option>`; });
+        if (prev === 'ALL' || globalCollectors.some(c => String(c.id) === String(prev))) sel.value = prev;
+    }
 }
 
+window.setMonitorViewMode = function(mode) {
+    monViewMode = mode;
+    const btnAktif = document.getElementById('btnMonModeAktif');
+    const btnHist = document.getElementById('btnMonModeHistory');
+    const selKat = document.getElementById('filter_mon_kategori');
+    const selStat = document.getElementById('filter_mon_status');
+    const selAksi = document.getElementById('filter_mon_aksi');
+
+    if (mode === 'history') {
+        btnAktif?.classList.remove('bg-[#0B1B3D]', 'text-white');
+        btnAktif?.classList.add('bg-slate-100', 'text-slate-600');
+        btnHist?.classList.add('bg-[#0B1B3D]', 'text-white');
+        btnHist?.classList.remove('bg-slate-100', 'text-slate-600');
+        selKat?.classList.add('hidden');
+        selStat?.classList.add('hidden');
+        selAksi?.classList.remove('hidden');
+    } else {
+        btnHist?.classList.remove('bg-[#0B1B3D]', 'text-white');
+        btnHist?.classList.add('bg-slate-100', 'text-slate-600');
+        btnAktif?.classList.add('bg-[#0B1B3D]', 'text-white');
+        btnAktif?.classList.remove('bg-slate-100', 'text-slate-600');
+        selKat?.classList.remove('hidden');
+        selStat?.classList.remove('hidden');
+        selAksi?.classList.add('hidden');
+    }
+    monCurrentPage = 1;
+    histCurrentPage = 1;
+    runMonitorFilter();
+};
+
+window.prevMonitorPage = function() {
+    if (monViewMode === 'history') {
+        if (histCurrentPage > 1) { histCurrentPage--; renderGlobalHistoryList(); }
+    } else {
+        if (monCurrentPage > 1) { monCurrentPage--; renderMonitoringList(); }
+    }
+};
+
+window.nextMonitorPage = function() {
+    if (monViewMode === 'history') {
+        const maxPage = Math.ceil(histFilteredData.length / histPerPage);
+        if (histCurrentPage < maxPage) { histCurrentPage++; renderGlobalHistoryList(); }
+    } else {
+        const maxPage = Math.ceil(monFilteredData.length / monPerPage);
+        if (monCurrentPage < maxPage) { monCurrentPage++; renderMonitoringList(); }
+    }
+};
+
 window.runMonitorFilter = function() {
-    const kolId = document.getElementById('filter_mon_kolektor').value; 
-    const stat = document.getElementById('filter_mon_status').value;
-    
-    const filtered = globalPenugasan.filter(p => {
-        const matchKol = (kolId === 'ALL' || p.collector_id === kolId); 
+    const search = (document.getElementById('filter_mon_search')?.value || '').trim().toLowerCase();
+    const kolId = document.getElementById('filter_mon_kolektor')?.value || 'ALL';
+
+    if (monViewMode === 'history') {
+        const aksi = document.getElementById('filter_mon_aksi')?.value || 'ALL';
+        histFilteredData = globalHistory.filter(h => {
+            const matchKol = (kolId === 'ALL' || String(h.collector_id || '') === String(kolId));
+            const matchAksi = (aksi === 'ALL' || String(h.aksi || '') === aksi);
+            const dbt = debiturById.get(String(h.debitur_id));
+            const hay = `${h.debitur_nama || ''} ${h.client || ''} ${h.collector_name || ''} ${h.catatan || ''} ${h.status_hasil || ''} ${dbt ? `${dbt.user_id_card} ${dbt.debitur_id_label}` : ''}`.toLowerCase();
+            return matchKol && matchAksi && (!search || hay.includes(search));
+        });
+        histCurrentPage = 1;
+        renderGlobalHistoryList();
+        return;
+    }
+
+    const kat = document.getElementById('filter_mon_kategori')?.value || 'ALL';
+    const stat = document.getElementById('filter_mon_status')?.value || 'ALL';
+
+    monFilteredData = globalPenugasan.filter(p => {
+        const matchKol = (kolId === 'ALL' || String(p.collector_id) === String(kolId));
+        const pStatus = String(p.status || 'Ditugaskan');
+        const pKat = String(p.kategori_penugasan || '').toLowerCase();
+
+        let matchKat = true;
+        if (kat === 'Baru') matchKat = isTaskNewThisMonth(p);
+        else if (kat === 'Perpanjang') matchKat = (pKat === 'perpanjang');
+        else if (kat === 'Sudah Cicil') matchKat = (pKat === 'sudah cicil' || pStatus.toLowerCase().includes('sebagian') || pStatus.toLowerCase().includes('cicil'));
+
         let matchStat = true;
-        if(stat !== 'ALL') { 
-            if(stat === 'Gagal') matchStat = p.status.includes('Kosong') || p.status.includes('Menolak') || p.status.includes('Palsu'); 
-            else matchStat = p.status.includes(stat); 
+        if (stat !== 'ALL') {
+            if (stat === 'Gagal') matchStat = pStatus.includes('Kosong') || pStatus.includes('Menolak') || pStatus.includes('Palsu');
+            else if (stat === 'Sebagian') matchStat = pStatus.includes('Sebagian') || pStatus.includes('Cicil') || pKat === 'sudah cicil';
+            else matchStat = pStatus.includes(stat);
         }
-        return matchKol && matchStat;
-    });
-    renderMonitoringList(filtered);
-}
+
+        const dbt = debiturById.get(String(p.debitur_id));
+        const hay = dbt ? `${dbt.name} ${dbt.client} ${dbt.user_id_card} ${dbt.debitur_id_label} ${dbt.nik}`.toLowerCase() : '';
+        const matchSearch = !search || hay.includes(search);
+
+        return matchKol && matchKat && matchStat && matchSearch;
+    }).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+    monCurrentPage = 1;
+    renderMonitoringList();
+};
 
 function getStatusBadge(status) {
     if (!status || status === 'Ditugaskan') return `<span class="text-[9px] font-black text-slate-500 bg-slate-100 px-2 py-0.5 rounded uppercase tracking-widest border border-slate-200 shadow-sm">⏳ Menunggu</span>`;
     if (status.includes('Janji')) return `<span class="text-[9px] font-black text-orange-600 bg-orange-50 px-2 py-0.5 rounded uppercase tracking-widest border border-orange-200 shadow-sm">📅 Janji Bayar</span>`;
-    if (status.includes('Sebagian')) return `<span class="text-[9px] font-black text-blue-600 bg-blue-50 px-2 py-0.5 rounded uppercase tracking-widest border border-blue-200 shadow-sm">💸 Cicil</span>`;
+    if (status.includes('Sebagian') || status.includes('Cicil')) return `<span class="text-[9px] font-black text-blue-600 bg-blue-50 px-2 py-0.5 rounded uppercase tracking-widest border border-blue-200 shadow-sm">💸 Cicil</span>`;
     if (status.includes('Lunas')) return `<span class="text-[9px] font-black text-green-600 bg-green-50 px-2 py-0.5 rounded uppercase tracking-widest border border-green-200 shadow-sm">✅ LUNAS</span>`;
     return `<span class="text-[9px] font-black text-red-600 bg-red-50 px-2 py-0.5 rounded uppercase tracking-widest border border-red-200 shadow-sm">❌ Invalid</span>`;
 }
 
-function renderMonitoringList(dataArray) {
+function renderMonitoringList() {
     const container = document.getElementById('monitoring-list');
-    if(dataArray.length === 0) { 
-        container.innerHTML = `<p class="col-span-full text-sm text-slate-500 py-4 text-center bg-white rounded-2xl border border-slate-200">Tidak ada data history penugasan.</p>`; 
-        return; 
-    }
-    
-    dataArray.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
-    container.innerHTML = dataArray.map(task => {
-        const dbt = globalDebitur.find(d => d.id === task.debitur_id) || { name: 'Data Dihapus', client: '-' }; 
-        const col = globalCollectors.find(c => c.id === task.collector_id) || { name: 'Kolektor Dihapus' };
-        
-        const safeNama = dbt.name.replace(/'/g, "\\'"); 
-        const safeKol = col.name.replace(/'/g, "\\'"); 
-        const safeStat = task.status || 'Ditugaskan'; 
-        const safeCatatan = task.catatan_lapangan ? task.catatan_lapangan.replace(/'/g, "\\'") : '-'; 
-        const safeTgl = task.tanggal_janji_bayar || '-'; 
-        const safeImg = task.foto_url || '';
-        
-        let nominalFormatted = '-';
-        if(task.nominal_bayar) {
-            nominalFormatted = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(task.nominal_bayar);
-        }
+    const pagEl = document.getElementById('monitoring-pagination');
+    const total = monFilteredData.length;
 
-        return `<div class="bg-white p-4 rounded-xl border border-slate-200 shadow-[0_2px_15px_-4px_rgba(0,0,0,0.05)] flex flex-col h-full hover:border-blue-300 transition-colors"><div class="flex justify-between items-start mb-3"><span class="text-[9px] font-black text-slate-500 bg-slate-100 px-2 py-0.5 rounded uppercase tracking-widest border border-slate-200">👤 ${col.name}</span>${getStatusBadge(task.status)}</div><h3 class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight mb-1 truncate">${dbt.name}</h3><p class="text-[10px] text-slate-400 font-bold mb-2">🏢 ${dbt.client}</p><p class="text-[11px] font-black text-blue-600 mb-4">💰 Nominal: ${nominalFormatted}</p><div class="mt-auto"><button onclick="openLaporan('${safeNama}', '${safeKol}', '${safeStat}', '${safeCatatan}', '${safeTgl}', '${safeImg}')" class="w-full bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 border border-slate-200 hover:border-blue-300 text-[10px] font-black py-2.5 rounded-xl uppercase tracking-widest transition-all">👁️ Lihat Laporan</button></div></div>`;
+    if (total === 0) {
+        container.innerHTML = `<p class="col-span-full text-sm text-slate-500 py-6 text-center bg-white rounded-2xl border border-slate-200">Tidak ada data penugasan sesuai filter.</p>`;
+        pagEl?.classList.add('hidden');
+        return;
+    }
+
+    const maxPage = Math.ceil(total / monPerPage);
+    if (monCurrentPage > maxPage) monCurrentPage = maxPage;
+    const startIdx = (monCurrentPage - 1) * monPerPage;
+    const pageData = monFilteredData.slice(startIdx, startIdx + monPerPage);
+
+    if (pagEl) {
+        pagEl.classList.remove('hidden');
+        document.getElementById('mon-page-info').innerText = `Halaman ${monCurrentPage} / ${maxPage} (${total} data)`;
+        document.getElementById('btn-mon-prev').disabled = monCurrentPage <= 1;
+        document.getElementById('btn-mon-next').disabled = monCurrentPage >= maxPage;
+    }
+
+    container.innerHTML = pageData.map(task => {
+        const dbt = debiturById.get(String(task.debitur_id)) || { name: 'Data Dihapus', client: '-', debitur: {} };
+        const col = collectorById.get(String(task.collector_id)) || { name: 'Kolektor Dihapus' };
+        const histCount = (historyByDebiturId.get(String(task.debitur_id)) || []).length;
+
+        const nominalFormatted = task.nominal_bayar
+            ? new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(task.nominal_bayar)
+            : '-';
+
+        return `<div class="bg-white p-4 rounded-xl border border-slate-200 shadow-[0_2px_15px_-4px_rgba(0,0,0,0.05)] flex flex-col h-full hover:border-blue-300 transition-colors">
+            <div class="flex flex-wrap justify-between items-start gap-1.5 mb-2.5">
+                <span class="text-[9px] font-black text-slate-600 bg-slate-100 px-2 py-0.5 rounded uppercase tracking-widest border border-slate-200">👤 ${escapeHtmlText(col.name)}</span>
+                <div class="flex flex-wrap gap-1 justify-end">${getKategoriBadgeHtml(task)}${getStatusBadge(task.status)}</div>
+            </div>
+            <h3 class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight mb-0.5 truncate">${escapeHtmlText(dbt.name)}</h3>
+            <p class="text-[10px] text-slate-400 font-bold mb-1">🏢 ${escapeHtmlText(dbt.client || '-')}${dbt.user_id_card && dbt.user_id_card !== '-' ? ` | ${escapeHtmlText(dbt.user_id_card)}` : ''}</p>
+            ${buildStartEndStripHtml(dbt.debitur || dbt.contact_info, task.tenggat_waktu)}
+            ${buildDiskonBadgeHtml(dbt)}
+            ${task.catatan_admin ? `<p class="mt-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold">📌 Admin: ${escapeHtmlText(task.catatan_admin)}</p>` : ''}
+            <p class="text-[11px] font-black text-blue-600 mt-2 mb-3">💰 Nominal: ${nominalFormatted}</p>
+            <div class="mt-auto grid grid-cols-2 gap-2">
+                <button type="button" onclick="openLaporanByTaskId('${escapeAttr(task.id)}')" class="bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-[10px] font-black py-2 rounded-xl uppercase">👁️ Laporan</button>
+                <button type="button" onclick="openKelolaPenugasan('${escapeAttr(task.id)}')" class="bg-[#0B1B3D] hover:bg-slate-800 text-white text-[10px] font-black py-2 rounded-xl uppercase">⚙️ Update / Tarik</button>
+                <button type="button" onclick="openHistoryDebitur('${escapeAttr(task.debitur_id)}')" class="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-black py-2 rounded-xl uppercase">📜 History${histCount > 0 ? ` (${histCount})` : ''}</button>
+                <button type="button" onclick="openDiskonModal('${escapeAttr(task.debitur_id)}')" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-black py-2 rounded-xl uppercase">🏷️ Diskon</button>
+            </div>
+        </div>`;
     }).join('');
 }
 
-window.openLaporan = function(namaDb, namaKol, status, catatan, tgl, img) {
-    document.getElementById('lap_debitur_name').innerText = namaDb; 
-    document.getElementById('lap_kol_name').innerText = namaKol; 
-    document.getElementById('lap_status').innerText = status; 
-    document.getElementById('lap_catatan').innerText = catatan;
-    
-    if(tgl !== '-' && tgl) { 
-        document.getElementById('lap_tgl_wrap').classList.remove('hidden'); 
-        document.getElementById('lap_tgl_janji').innerText = tgl; 
-    } else { 
-        document.getElementById('lap_tgl_wrap').classList.add('hidden'); 
+function renderGlobalHistoryList() {
+    const container = document.getElementById('monitoring-list');
+    const pagEl = document.getElementById('monitoring-pagination');
+
+    if (!historyTableReady) {
+        container.innerHTML = `<div class="col-span-full bg-amber-50 border border-amber-200 p-6 rounded-2xl text-center text-xs font-bold text-amber-800">⚠️ Tabel <b>penugasan_history</b> belum dibuat di Supabase. Jalankan SQL migrasi terlebih dahulu.</div>`;
+        pagEl?.classList.add('hidden');
+        return;
     }
-    
-    const imgEl = document.getElementById('lap_foto'); 
-    const txtNoImg = document.getElementById('lap_no_foto');
-    if(img) { 
-        imgEl.src = img; imgEl.style.display = 'block'; txtNoImg.classList.add('hidden'); 
-    } else { 
-        imgEl.style.display = 'none'; txtNoImg.classList.remove('hidden'); 
+
+    const total = histFilteredData.length;
+    if (total === 0) {
+        container.innerHTML = `<p class="col-span-full text-sm text-slate-500 py-6 text-center bg-white rounded-2xl border border-slate-200">Belum ada history pengerjaan atau perubahan penugasan.</p>`;
+        pagEl?.classList.add('hidden');
+        return;
     }
-    
-    document.getElementById('modal-laporan').classList.remove('hidden'); 
-    document.getElementById('modal-laporan').classList.add('flex'); 
+
+    const maxPage = Math.ceil(total / histPerPage);
+    if (histCurrentPage > maxPage) histCurrentPage = maxPage;
+    const startIdx = (histCurrentPage - 1) * histPerPage;
+    const pageData = histFilteredData.slice(startIdx, startIdx + histPerPage);
+
+    if (pagEl) {
+        pagEl.classList.remove('hidden');
+        document.getElementById('mon-page-info').innerText = `History Halaman ${histCurrentPage} / ${maxPage} (${total} log)`;
+        document.getElementById('btn-mon-prev').disabled = histCurrentPage <= 1;
+        document.getElementById('btn-mon-next').disabled = histCurrentPage >= maxPage;
+    }
+
+    container.innerHTML = pageData.map(h => {
+        const badgeCls = h.aksi === 'Tarik Data'
+            ? 'bg-red-50 text-red-700 border-red-200'
+            : h.aksi === 'Perpanjang'
+            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+            : h.aksi === 'Sudah Cicil'
+            ? 'bg-blue-50 text-blue-700 border-blue-200'
+            : h.aksi === 'Pindah Kolektor'
+            ? 'bg-purple-50 text-purple-700 border-purple-200'
+            : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        const nomTxt = h.nominal_bayar ? formatRupiahDisplay(h.nominal_bayar) : '';
+        return `<div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-2">
+            <div class="flex flex-wrap justify-between items-center gap-1.5">
+                <span class="text-[9px] font-black px-2 py-0.5 rounded border uppercase ${badgeCls}">${escapeHtmlText(h.aksi)}</span>
+                <span class="text-[9px] font-bold text-slate-400">${escapeHtmlText(formatDateTimeIndo(h.created_at))}</span>
+            </div>
+            <div>
+                <h4 class="text-[12px] font-black text-[#0B1B3D] uppercase truncate">${escapeHtmlText(h.debitur_nama || 'Debitur')}</h4>
+                <p class="text-[10px] font-bold text-slate-500">🏢 ${escapeHtmlText(h.client || '-')} | 👤 Kolektor: ${escapeHtmlText(h.collector_name || '-')}</p>
+            </div>
+            <p class="text-[10px] font-bold text-slate-600">Oleh: <span class="uppercase">${escapeHtmlText(h.aktor_role)}</span> (${escapeHtmlText(h.aktor_name || '-')})${h.status_hasil ? ` • Status: ${escapeHtmlText(h.status_hasil)}` : ''}${nomTxt ? ` • ${nomTxt}` : ''}</p>
+            ${h.tenggat_baru ? `<p class="text-[10px] font-bold text-indigo-700">🔄 Perpanjang s/d: ${escapeHtmlText(formatDateIndoShort(h.tenggat_baru))}</p>` : ''}
+            ${h.catatan ? `<p class="text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 italic">"${escapeHtmlText(h.catatan)}"</p>` : ''}
+            <div class="flex gap-2 mt-auto pt-1">
+                ${h.foto_url ? `<button type="button" onclick="openFotoPreview('${escapeAttr(h.foto_url)}', '${escapeAttr(h.debitur_nama || 'Bukti Kunjungan')}')" class="text-[10px] font-black bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-lg uppercase">🖼️ Lihat Foto</button>` : ''}
+                <button type="button" onclick="openHistoryDebitur('${escapeAttr(h.debitur_id)}')" class="text-[10px] font-black bg-blue-50 hover:bg-blue-100 text-blue-700 px-3 py-1.5 rounded-lg uppercase border border-blue-200">📜 Timeline Debitur</button>
+            </div>
+        </div>`;
+    }).join('');
 }
 
-window.closeLaporan = function() { 
-    document.getElementById('modal-laporan').classList.add('hidden'); 
-    document.getElementById('modal-laporan').classList.remove('flex'); 
+window.openLaporanByTaskId = function(taskId) {
+    const task = globalPenugasan.find(p => String(p.id) === String(taskId));
+    if (!task) return;
+    const dbt = debiturById.get(String(task.debitur_id)) || { name: 'Data Dihapus' };
+    const col = collectorById.get(String(task.collector_id)) || { name: 'Kolektor Dihapus' };
+    openLaporan(dbt.name, col.name, task.status || 'Ditugaskan', task.catatan_lapangan || '-', task.tanggal_janji_bayar || '-', task.foto_url || '');
+};
+
+window.openLaporan = function(namaDb, namaKol, status, catatan, tgl, img) {
+    document.getElementById('lap_debitur_name').innerText = namaDb;
+    document.getElementById('lap_kol_name').innerText = namaKol;
+    document.getElementById('lap_status').innerText = status;
+    document.getElementById('lap_catatan').innerText = catatan;
+
+    if(tgl !== '-' && tgl) {
+        document.getElementById('lap_tgl_wrap').classList.remove('hidden');
+        document.getElementById('lap_tgl_janji').innerText = tgl;
+    } else {
+        document.getElementById('lap_tgl_wrap').classList.add('hidden');
+    }
+
+    const imgEl = document.getElementById('lap_foto');
+    const txtNoImg = document.getElementById('lap_no_foto');
+    if(img) {
+        imgEl.src = img; imgEl.style.display = 'block'; txtNoImg.classList.add('hidden');
+    } else {
+        imgEl.style.display = 'none'; txtNoImg.classList.remove('hidden');
+    }
+
+    document.getElementById('modal-laporan').classList.remove('hidden');
+    document.getElementById('modal-laporan').classList.add('flex');
+};
+
+window.closeLaporan = function() {
+    document.getElementById('modal-laporan').classList.add('hidden');
+    document.getElementById('modal-laporan').classList.remove('flex');
+};
+
+// --- MODAL LUNAS DISKON ---
+window.openDiskonModal = function(debiturId) {
+    const dbt = debiturById.get(String(debiturId));
+    if (!dbt) { alert('Data debitur tidak ditemukan.'); return; }
+    document.getElementById('diskon_debitur_id').value = dbt.id;
+    document.getElementById('diskon_debitur_nama').innerText = dbt.name;
+    const osTxt = (dbt.outstanding_amount !== null && dbt.outstanding_amount !== undefined) ? ` | OS: ${formatRupiahDisplay(dbt.outstanding_amount)}` : '';
+    document.getElementById('diskon_debitur_meta').innerText = `🏢 ${dbt.client || '-'}${osTxt}`;
+
+    const nomVal = dbt.lunas_diskon_nominal ? new Intl.NumberFormat('id-ID').format(Math.round(Number(dbt.lunas_diskon_nominal))) : '';
+    document.getElementById('diskon_nominal').value = nomVal;
+    document.getElementById('diskon_keterangan').value = dbt.lunas_diskon_keterangan || '';
+
+    const btnClear = document.getElementById('btnClearDiskon');
+    if (hasLunasDiskon(dbt)) btnClear.classList.remove('hidden');
+    else btnClear.classList.add('hidden');
+
+    const modal = document.getElementById('modal-lunas-diskon');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+};
+
+window.closeDiskonModal = function() {
+    const modal = document.getElementById('modal-lunas-diskon');
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+};
+
+document.getElementById('formLunasDiskon')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSaveDiskon');
+    const debiturId = document.getElementById('diskon_debitur_id').value;
+    const nomRaw = document.getElementById('diskon_nominal').value.replace(/\D/g, '');
+    const nomVal = nomRaw ? parseInt(nomRaw, 10) : null;
+    const ketVal = document.getElementById('diskon_keterangan').value.trim() || null;
+
+    if (!nomVal && !ketVal) {
+        alert('Isi nominal diskon atau keterangan penawaran terlebih dahulu.');
+        return;
+    }
+    btn.disabled = true;
+    btn.innerText = 'Menyimpan...';
+    try {
+        const { error } = await supabase
+            .from('excel_debitur')
+            .update({
+                lunas_diskon_nominal: nomVal,
+                lunas_diskon_keterangan: ketVal,
+                lunas_diskon_updated_at: new Date().toISOString()
+            })
+            .eq('id', debiturId);
+        if (error) throw error;
+        alert('✅ Keterangan lunas diskon tersimpan dan langsung tampil ke kolektor.');
+        closeDiskonModal();
+        await fetchAllData();
+    } catch (err) {
+        alert('❌ Gagal menyimpan lunas diskon: ' + err.message + '\nPastikan SQL migrasi sudah dijalankan.');
+    } finally {
+        btn.disabled = false;
+        btn.innerText = '💾 Simpan Penawaran Diskon';
+    }
+});
+
+window.hapusDiskonModal = async function() {
+    const debiturId = document.getElementById('diskon_debitur_id').value;
+    if (!confirm('Hapus keterangan lunas diskon dari debitur ini?')) return;
+    try {
+        const { error } = await supabase
+            .from('excel_debitur')
+            .update({
+                lunas_diskon_nominal: null,
+                lunas_diskon_keterangan: null,
+                lunas_diskon_updated_at: null
+            })
+            .eq('id', debiturId);
+        if (error) throw error;
+        alert('✅ Keterangan lunas diskon dihapus.');
+        closeDiskonModal();
+        await fetchAllData();
+    } catch (err) {
+        alert('❌ Gagal menghapus diskon: ' + err.message);
+    }
+};
+
+// --- MODAL KELOLA PENUGASAN (PERPANJANG / SUDAH CICIL / PINDAH FC / TARIK DATA) ---
+window.toggleKelolaFields = function() {
+    const aksi = document.getElementById('kp_aksi').value;
+    document.getElementById('kp_wrap_tenggat').classList.toggle('hidden', aksi !== 'Perpanjang');
+    document.getElementById('kp_wrap_nominal').classList.toggle('hidden', aksi !== 'Sudah Cicil');
+    document.getElementById('kp_wrap_kolektor').classList.toggle('hidden', aksi !== 'Pindah Kolektor');
+    document.getElementById('kp_wrap_reset').classList.toggle('hidden', !(aksi === 'Perpanjang' || aksi === 'Pindah Kolektor'));
+    document.getElementById('kp_wrap_tarik_warn').classList.toggle('hidden', aksi !== 'Tarik Data');
+};
+
+window.openKelolaPenugasan = function(taskId) {
+    const task = globalPenugasan.find(p => String(p.id) === String(taskId));
+    if (!task) return;
+    const dbt = debiturById.get(String(task.debitur_id)) || { name: 'Data Dihapus', client: '-' };
+    const col = collectorById.get(String(task.collector_id)) || { name: 'Kolektor Dihapus' };
+
+    document.getElementById('kp_penugasan_id').value = task.id;
+    document.getElementById('kp_debitur_id').value = task.debitur_id;
+    document.getElementById('kp_debitur_nama').innerText = dbt.name;
+    document.getElementById('kp_debitur_meta').innerText = `🏢 ${dbt.client || '-'} | 👤 ${col.name} | Status: ${task.status || 'Ditugaskan'}`;
+
+    document.getElementById('kp_aksi').value = 'Perpanjang';
+    document.getElementById('kp_tenggat_baru').value = task.tenggat_waktu ? String(task.tenggat_waktu).slice(0, 10) : '';
+    document.getElementById('kp_update_end').checked = false;
+    document.getElementById('kp_nominal_cicil').value = task.nominal_bayar ? new Intl.NumberFormat('id-ID').format(Math.round(Number(task.nominal_bayar))) : '';
+    document.getElementById('kp_set_status_cicil').checked = true;
+    document.getElementById('kp_reset_status').checked = true;
+    document.getElementById('kp_catatan').value = task.catatan_admin || '';
+
+    const selCol = document.getElementById('kp_kolektor_baru');
+    selCol.innerHTML = '';
+    globalCollectors.forEach(c => {
+        if (String(c.id) !== String(task.collector_id)) {
+            selCol.innerHTML += `<option value="${escapeAttr(c.id)}">${escapeHtmlText(c.name)}</option>`;
+        }
+    });
+
+    toggleKelolaFields();
+    const modal = document.getElementById('modal-kelola-penugasan');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+};
+
+window.closeKelolaPenugasan = function() {
+    const modal = document.getElementById('modal-kelola-penugasan');
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+};
+
+document.getElementById('formKelolaPenugasan')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitKelola');
+    const taskId = document.getElementById('kp_penugasan_id').value;
+    const task = globalPenugasan.find(p => String(p.id) === String(taskId));
+    if (!task) return;
+
+    const dbt = debiturById.get(String(task.debitur_id)) || { id: task.debitur_id, name: 'Debitur', client: '-', debitur: {} };
+    const oldCol = collectorById.get(String(task.collector_id)) || { id: task.collector_id, name: 'Kolektor' };
+    const aksi = document.getElementById('kp_aksi').value;
+    const catatan = document.getElementById('kp_catatan').value.trim() || null;
+    const adminName = localStorage.getItem('user_name') || 'Admin';
+
+    btn.disabled = true;
+    btn.innerText = 'Memproses...';
+
+    try {
+        let histPayload = {
+            penugasan_id: String(task.id),
+            debitur_id: String(task.debitur_id),
+            debitur_nama: dbt.name,
+            client: dbt.client || '-',
+            collector_id: String(oldCol.id || ''),
+            collector_name: oldCol.name,
+            aktor_role: 'admin',
+            aktor_name: adminName,
+            aksi,
+            status_hasil: task.status || 'Ditugaskan',
+            nominal_bayar: task.nominal_bayar || null,
+            tanggal_janji_bayar: task.tanggal_janji_bayar || null,
+            foto_url: task.foto_url || null,
+            catatan: catatan || `${aksi} oleh admin`
+        };
+
+        if (aksi === 'Perpanjang') {
+            const tenggatBaru = document.getElementById('kp_tenggat_baru').value || null;
+            const resetStatus = document.getElementById('kp_reset_status').checked;
+            const updateEnd = document.getElementById('kp_update_end').checked;
+
+            const upd = {
+                kategori_penugasan: 'Perpanjang',
+                tenggat_waktu: tenggatBaru,
+                catatan_admin: catatan,
+                updated_at: new Date().toISOString()
+            };
+            if (resetStatus) upd.status = 'Ditugaskan';
+
+            const { error } = await supabase.from('penugasan_kolektor').update(upd).eq('id', task.id);
+            if (error) throw error;
+
+            if (updateEnd && tenggatBaru && dbt.debitur) {
+                const se = extractStartEnd(dbt.debitur);
+                const newDeb = { ...dbt.debitur };
+                newDeb[se.endKey || 'END'] = formatDateIndoShort(tenggatBaru);
+                const { error: eEnd } = await supabase.from('excel_debitur').update({ debitur: newDeb }).eq('id', dbt.id);
+                if (eEnd) throw eEnd;
+            }
+            histPayload.tenggat_baru = tenggatBaru;
+            histPayload.status_hasil = resetStatus ? 'Ditugaskan (Perpanjang)' : (task.status || 'Ditugaskan');
+
+        } else if (aksi === 'Sudah Cicil') {
+            const nomRaw = document.getElementById('kp_nominal_cicil').value.replace(/\D/g, '');
+            const nomVal = nomRaw ? parseInt(nomRaw, 10) : (task.nominal_bayar || null);
+            const setStatus = document.getElementById('kp_set_status_cicil').checked;
+
+            const upd = {
+                kategori_penugasan: 'Sudah Cicil',
+                nominal_bayar: nomVal,
+                catatan_admin: catatan,
+                updated_at: new Date().toISOString()
+            };
+            if (setStatus) upd.status = 'Bayar Sebagian';
+
+            const { error } = await supabase.from('penugasan_kolektor').update(upd).eq('id', task.id);
+            if (error) throw error;
+            histPayload.nominal_bayar = nomVal;
+            histPayload.status_hasil = setStatus ? 'Bayar Sebagian' : (task.status || 'Sudah Cicil');
+
+        } else if (aksi === 'Pindah Kolektor') {
+            const newColId = document.getElementById('kp_kolektor_baru').value;
+            if (!newColId) throw new Error('Tidak ada kolektor lain yang dipilih.');
+            const newCol = collectorById.get(String(newColId));
+            const newKat = document.getElementById('kp_kategori_baru').value;
+            const resetStatus = document.getElementById('kp_reset_status').checked;
+
+            const upd = {
+                collector_id: newColId,
+                kategori_penugasan: newKat,
+                catatan_admin: catatan,
+                updated_at: new Date().toISOString()
+            };
+            if (resetStatus) upd.status = 'Ditugaskan';
+
+            const { error } = await supabase.from('penugasan_kolektor').update(upd).eq('id', task.id);
+            if (error) throw error;
+            histPayload.collector_id = String(newColId);
+            histPayload.collector_name = `${oldCol.name} ➔ ${newCol ? newCol.name : newColId}`;
+            histPayload.status_hasil = resetStatus ? 'Ditugaskan' : (task.status || 'Ditugaskan');
+
+        } else if (aksi === 'Tarik Data') {
+            if (!confirm(`Tarik data "${dbt.name}" dari kolektor "${oldCol.name}" ke Antrean?\nRiwayat kerja kolektor tetap tersimpan.`)) {
+                btn.disabled = false;
+                btn.innerText = '✅ Terapkan Perubahan';
+                return;
+            }
+            const { error: hErr } = await supabase.from('penugasan_history').insert([histPayload]);
+            if (hErr) console.warn('History gagal disimpan:', hErr.message);
+
+            const { error: delErr } = await supabase.from('penugasan_kolektor').delete().eq('id', task.id);
+            if (delErr) throw delErr;
+
+            alert(`✅ Data "${dbt.name}" berhasil ditarik dari ${oldCol.name} dan masuk kembali ke Antrean.`);
+            closeKelolaPenugasan();
+            await fetchAllData();
+            return;
+        }
+
+        const { error: hErr } = await supabase.from('penugasan_history').insert([histPayload]);
+        if (hErr) console.warn('History gagal disimpan:', hErr.message);
+
+        alert(`✅ Penugasan "${dbt.name}" berhasil diperbarui (${aksi}).`);
+        closeKelolaPenugasan();
+        await fetchAllData();
+    } catch (err) {
+        alert('❌ Gagal memperbarui penugasan: ' + err.message + '\nPastikan SQL migrasi sudah dijalankan.');
+    } finally {
+        btn.disabled = false;
+        btn.innerText = '✅ Terapkan Perubahan';
+    }
+});
+
+// --- MODAL HISTORY DEBITUR ---
+window.openHistoryDebitur = function(debiturId) {
+    const dbt = debiturById.get(String(debiturId)) || { name: 'Debitur', client: '-', debitur: {} };
+    const rows = historyByDebiturId.get(String(debiturId)) || [];
+
+    document.getElementById('hist_debitur_nama').innerText = dbt.name;
+    document.getElementById('hist_debitur_meta').innerText = `🏢 ${dbt.client || '-'} | Total ${rows.length} catatan`;
+
+    const container = document.getElementById('hist_timeline_content');
+    if (!historyTableReady) {
+        container.innerHTML = `<div class="bg-amber-50 border border-amber-200 p-4 rounded-xl text-xs font-bold text-amber-800">⚠️ Tabel <b>penugasan_history</b> belum dibuat di Supabase.</div>`;
+    } else if (rows.length === 0) {
+        container.innerHTML = `<p class="text-xs font-bold text-slate-400 text-center py-6 bg-slate-50 rounded-xl border border-slate-200">Belum ada history pengerjaan atau perubahan penugasan untuk debitur ini.</p>`;
+    } else {
+        container.innerHTML = rows.map(h => `
+            <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+                <div class="flex flex-wrap justify-between items-center gap-1">
+                    <span class="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-white border border-slate-200 text-[#0B1B3D]">${escapeHtmlText(h.aksi)} • ${escapeHtmlText(h.aktor_role)}</span>
+                    <span class="text-[9px] font-bold text-slate-400">${escapeHtmlText(formatDateTimeIndo(h.created_at))}</span>
+                </div>
+                <p class="text-[11px] font-black text-slate-700">${escapeHtmlText(h.aktor_name || '-')}${h.collector_name ? ` (Kolektor: ${escapeHtmlText(h.collector_name)})` : ''}</p>
+                <p class="text-[10px] font-bold text-slate-500">Status: ${escapeHtmlText(h.status_hasil || '-')}${h.nominal_bayar ? ` • ${formatRupiahDisplay(h.nominal_bayar)}` : ''}${h.tanggal_janji_bayar ? ` • Janji: ${escapeHtmlText(h.tanggal_janji_bayar)}` : ''}${h.tenggat_baru ? ` • Perpanjang s/d: ${escapeHtmlText(formatDateIndoShort(h.tenggat_baru))}` : ''}</p>
+                ${h.catatan ? `<p class="text-[11px] font-semibold text-slate-700 italic">"${escapeHtmlText(h.catatan)}"</p>` : ''}
+                ${h.foto_url ? `<button type="button" onclick="openFotoPreview('${escapeAttr(h.foto_url)}', '${escapeAttr(h.aksi + ' - ' + (h.debitur_nama || ''))}')" class="text-[10px] font-black text-blue-600 hover:underline mt-1">🖼️ Lihat Bukti Foto</button>` : ''}
+            </div>
+        `).join('');
+    }
+
+    const modal = document.getElementById('modal-history-debitur');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+};
+
+window.closeHistoryDebitur = function() {
+    const modal = document.getElementById('modal-history-debitur');
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+};
+
+window.openFotoPreview = function(url, caption) {
+    document.getElementById('foto_preview_img').src = url;
+    document.getElementById('foto_preview_caption').innerText = caption || 'Bukti Foto';
+    const modal = document.getElementById('modal-foto-preview');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+};
+
+window.closeFotoPreview = function() {
+    const modal = document.getElementById('modal-foto-preview');
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+};
+
+// =========================================
+// TAB 6: DAILY LOG KOLEKTOR (ADMIN)
+// =========================================
+function populateDailyLogDropdowns() {
+    const sel = document.getElementById('filter_dl_kolektor');
+    if (sel) {
+        const prev = sel.value || 'ALL';
+        sel.innerHTML = '<option value="ALL">Semua Kolektor</option>';
+        globalCollectors.forEach(c => { sel.innerHTML += `<option value="${escapeAttr(c.id)}">${escapeHtmlText(c.name)}</option>`; });
+        if (prev === 'ALL' || globalCollectors.some(c => String(c.id) === String(prev))) sel.value = prev;
+    }
+    const tglEl = document.getElementById('filter_dl_tanggal');
+    if (tglEl && !tglEl.dataset.inited) {
+        tglEl.value = getLocalISODate();
+        tglEl.dataset.inited = '1';
+    }
 }
+
+window.resetDailyLogDate = function() {
+    const tglEl = document.getElementById('filter_dl_tanggal');
+    if (tglEl) tglEl.value = '';
+    runDailyLogFilter();
+};
+
+window.runDailyLogFilter = function() {
+    const container = document.getElementById('dailylog-admin-list');
+    if (!container) return;
+
+    if (!dailyLogsTableReady) {
+        container.innerHTML = `<div class="bg-amber-50 border border-amber-200 p-6 rounded-2xl text-center text-xs font-bold text-amber-800">⚠️ Tabel <b>daily_logs</b> belum dibuat di Supabase. Jalankan SQL migrasi terlebih dahulu.</div>`;
+        return;
+    }
+
+    const tglFilter = document.getElementById('filter_dl_tanggal')?.value || '';
+    const kolFilter = document.getElementById('filter_dl_kolektor')?.value || 'ALL';
+    const srcFilter = document.getElementById('filter_dl_sumber')?.value || 'ALL';
+
+    const filtered = globalDailyLogs.filter(l => {
+        const lDate = String(l.tanggal || '').slice(0, 10);
+        const matchDate = !tglFilter || lDate === tglFilter;
+        const matchKol = kolFilter === 'ALL' || String(l.collector_id) === String(kolFilter);
+        const matchSrc = srcFilter === 'ALL' || String(l.sumber || 'manual') === srcFilter;
+        return matchDate && matchKol && matchSrc;
+    });
+
+    const activeCols = new Set(filtered.map(l => String(l.collector_id))).size;
+    const manualCnt = filtered.filter(l => (l.sumber || 'manual') === 'manual').length;
+    const autoCnt = filtered.filter(l => l.sumber === 'otomatis_kunjungan').length;
+
+    document.getElementById('dl_stat_total').innerText = filtered.length;
+    document.getElementById('dl_stat_cols').innerText = activeCols;
+    document.getElementById('dl_stat_manual').innerText = manualCnt;
+    document.getElementById('dl_stat_auto').innerText = autoCnt;
+
+    if (filtered.length === 0) {
+        container.innerHTML = `<p class="text-sm text-slate-500 py-6 text-center bg-white rounded-2xl border border-slate-200">Tidak ada daily log sesuai filter.</p>`;
+        return;
+    }
+
+    container.innerHTML = filtered.map(l => {
+        const isAuto = l.sumber === 'otomatis_kunjungan';
+        return `<div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-2">
+            <div class="flex flex-wrap justify-between items-center gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[10px] font-black text-[#0B1B3D] bg-slate-100 px-2.5 py-0.5 rounded uppercase border border-slate-200">👤 ${escapeHtmlText(l.collector_name)}</span>
+                    <span class="text-[9px] font-black px-2 py-0.5 rounded uppercase border ${isAuto ? 'bg-orange-50 text-[#E65C00] border-orange-200' : 'bg-blue-50 text-blue-700 border-blue-200'}">${isAuto ? '⚡ Otomatis Kunjungan' : '📝 Log Manual'}</span>
+                    <span class="text-[9px] font-bold text-slate-600 bg-slate-50 px-2 py-0.5 rounded border border-slate-200">${escapeHtmlText(l.jenis_aktivitas || '-')}</span>
+                </div>
+                <span class="text-[10px] font-bold text-slate-400">${escapeHtmlText(l.waktu_log || formatDateTimeIndo(l.created_at))} (${escapeHtmlText(formatDateIndoShort(l.tanggal))})</span>
+            </div>
+            ${(l.debitur_nama || l.lokasi_area) ? `<p class="text-[10px] font-bold text-slate-500">${l.debitur_nama ? `👤 Debitur: ${escapeHtmlText(l.debitur_nama)} (${escapeHtmlText(l.client || '-')}) • ${escapeHtmlText(l.status_hasil || '-')}` : ''}${l.lokasi_area ? ` 📍 ${escapeHtmlText(l.lokasi_area)}` : ''}</p>` : ''}
+            <p class="text-xs font-semibold text-slate-700 leading-relaxed bg-slate-50 border border-slate-100 rounded-lg px-3 py-2">${escapeHtmlText(l.catatan)}</p>
+            ${l.foto_url ? `<div><button type="button" onclick="openFotoPreview('${escapeAttr(l.foto_url)}', '${escapeAttr(l.collector_name + ' - ' + (l.jenis_aktivitas || 'Log'))}')" class="text-[10px] font-black bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-lg uppercase">🖼️ Lihat Foto</button></div>` : ''}
+        </div>`;
+    }).join('');
+};
 
 
 // =========================================
@@ -1560,8 +2321,9 @@ function renderMasterTab() {
   let htmlResult = `<div class="bg-red-50 px-4 py-3 rounded-xl border border-red-200 flex gap-3 items-center mb-1"><input type="checkbox" onclick="toggleAllMaster(this)" class="w-5 h-5 cursor-pointer accent-red-600 rounded"><span class="text-xs font-black text-red-900 uppercase tracking-wide">Pilih Semua di Halaman Ini</span></div>`;
 
   htmlResult += paginatedData.map(d => {
-    const isAssigned = globalPenugasan.find(p => p.debitur_id === d.id);
-    const badgeAsg = isAssigned 
+    const isAssigned = globalPenugasan.find(p => String(p.debitur_id) === String(d.id));
+    const histCount = (historyByDebiturId.get(String(d.id)) || []).length;
+    const badgeAsg = isAssigned
         ? `<span class="text-[9px] bg-green-100 text-green-700 font-bold px-2 py-0.5 rounded border border-green-200">Ditugaskan</span>`
         : `<span class="text-[9px] bg-slate-100 text-slate-500 font-bold px-2 py-0.5 rounded border border-slate-200">Nganggur</span>`;
 
@@ -1569,22 +2331,32 @@ function renderMasterTab() {
     const jsonEncoded = encodeURIComponent(JSON.stringify(contactInfo)).replace(/'/g, '%27');
 
     return `
-      <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-start gap-4 hover:border-red-300 transition-colors">
-        <input type="checkbox" value="${d.id}|${d.sumber_tabel}" onchange="updateMasterSelectedCount()" class="master-checkbox w-5 h-5 accent-red-600 rounded mt-1 shadow-sm shrink-0 cursor-pointer">
-        <div class="flex-1 overflow-hidden">
-          <div class="flex items-center gap-2 mb-1">
-             <span class="text-[9px] font-black text-orange-600 uppercase tracking-wider bg-orange-50 px-2 py-0.5 rounded-md">🏢 ${d.client || '-'}</span>
-             ${badgeAsg}
+      <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start gap-3 hover:border-red-300 transition-colors">
+        <div class="flex items-start gap-3 flex-1 w-full overflow-hidden">
+          <input type="checkbox" value="${d.id}|${d.sumber_tabel}" onchange="updateMasterSelectedCount()" class="master-checkbox w-5 h-5 accent-red-600 rounded mt-1 shadow-sm shrink-0 cursor-pointer">
+          <div class="flex-1 overflow-hidden">
+            <div class="flex flex-wrap items-center gap-1.5 mb-1">
+               <span class="text-[9px] font-black text-orange-600 uppercase tracking-wider bg-orange-50 px-2 py-0.5 rounded-md">🏢 ${escapeHtmlText(d.client || '-')}</span>
+               ${badgeAsg}
+               ${isAssigned ? getKategoriBadgeHtml(isAssigned) : ''}
+            </div>
+            <h3 onclick="openMasterDetail('${jsonEncoded}')" class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight mb-0.5 truncate cursor-pointer hover:text-red-600 transition-colors flex items-center gap-2">
+               <span>${escapeHtmlText(d.name)}</span>
+               <span class="bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded text-[9px] shrink-0 border border-blue-100 shadow-sm font-bold">🔍 Cek Data JSON</span>
+            </h3>
+            <p class="text-[10px] text-slate-400 font-bold">User ID/No. Kartu: <span class="text-slate-700">${escapeHtmlText(d.user_id_card || d.nik)}</span> | Debitur ID: <span class="text-slate-700">${escapeHtmlText(d.debitur_id_label || '-')}</span>${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? ` | OS: <span class="text-red-600">${formatRupiahDisplay(d.outstanding_amount)}</span>` : ''} | Masuk: ${d.tanggal_upload}</p>
+            ${buildStartEndStripHtml(contactInfo, isAssigned ? isAssigned.tenggat_waktu : null)}
+            ${buildDiskonBadgeHtml(d)}
           </div>
-          <h3 onclick="openMasterDetail('${jsonEncoded}')" class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight mb-0.5 truncate cursor-pointer hover:text-red-600 transition-colors flex items-center gap-2">
-             <span>${d.name}</span>
-             <span class="bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded text-[9px] shrink-0 border border-blue-100 shadow-sm font-bold">🔍 Cek Data JSON</span>
-          </h3>
-          <p class="text-[10px] text-slate-400 font-bold">User ID/No. Kartu: <span class="text-slate-700">${escapeHtmlText(d.user_id_card || d.nik)}</span> | Debitur ID: <span class="text-slate-700">${escapeHtmlText(d.debitur_id_label || '-')}</span>${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? ` | OS: <span class="text-red-600">${formatRupiahDisplay(d.outstanding_amount)}</span>` : ''} | Masuk: ${d.tanggal_upload}</p>
+        </div>
+        <div class="flex sm:flex-col gap-1.5 shrink-0 pl-8 sm:pl-0">
+          <button type="button" onclick="openDiskonModal('${escapeAttr(d.id)}')" class="text-[9px] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-black px-3 py-1.5 rounded-lg uppercase">🏷️ Diskon</button>
+          <button type="button" onclick="openHistoryDebitur('${escapeAttr(d.id)}')" class="text-[9px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-black px-3 py-1.5 rounded-lg uppercase">📜 History${histCount > 0 ? ` (${histCount})` : ''}</button>
         </div>
       </div>
     `;
   }).join('');
+
 
   container.innerHTML = htmlResult;
   updateMasterSelectedCount();
