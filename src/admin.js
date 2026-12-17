@@ -1850,9 +1850,16 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
 
         let skippedEmpty = 0;
         const skippedSamples = [];
-        const unassignedPayload = [];
-        const assignedByCollector = new Map();
         const unmatchedFC = new Set();
+        const parsedItems = [];
+        let dedupInFileCount = 0;
+
+        const normDupId = (val) => {
+            if (val === undefined || val === null) return null;
+            const s = String(val).trim().toLowerCase().replace(/\s+/g, '');
+            if (!s || s === '-' || s === '0' || s === 'null' || s === 'undefined' || s === 'n/a' || s === 'na') return null;
+            return s;
+        };
 
         for (let idx = 0; idx < extractedRows.length; idx++) {
             const rawRow = extractedRows[idx];
@@ -1933,32 +1940,152 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
 
             const fcKey = Object.keys(cleanRow).find(k => /^(fc|field\s*collector)$/i.test(k.trim()));
             const fcVal = fcKey ? cleanRow[fcKey] : null;
+            let matchedCol = null;
             if (isValidCell(fcVal)) {
-                const matchedCol = matchCollectorByFC(fcVal);
-                if (matchedCol) {
-                    if (!assignedByCollector.has(matchedCol.id)) {
-                        assignedByCollector.set(matchedCol.id, []);
-                    }
-                    assignedByCollector.get(matchedCol.id).push(rowRecord);
-                } else {
+                matchedCol = matchCollectorByFC(fcVal);
+                if (!matchedCol) {
                     unmatchedFC.add(String(fcVal).trim());
-                    unassignedPayload.push(rowRecord);
                 }
-            } else {
-                unassignedPayload.push(rowRecord);
             }
+
+            const cand = {
+                rowRecord,
+                normUser: normDupId(identity.userIdCard),
+                normDeb: normDupId(identity.debiturId),
+                matchedCol: matchedCol || null,
+                oldIds: []
+            };
+
+            if (cand.normUser || cand.normDeb) {
+                const matchIdxs = [];
+                for (let p = 0; p < parsedItems.length; p++) {
+                    const it = parsedItems[p];
+                    if ((cand.normUser && it.normUser === cand.normUser) || (cand.normDeb && it.normDeb === cand.normDeb)) {
+                        matchIdxs.push(p);
+                    }
+                }
+                if (matchIdxs.length > 0) {
+                    dedupInFileCount++;
+                    const target = parsedItems[matchIdxs[0]];
+                    for (let m = 1; m < matchIdxs.length; m++) {
+                        const extra = parsedItems[matchIdxs[m]];
+                        if (extra.matchedCol) target.matchedCol = extra.matchedCol;
+                        if (extra.normUser) target.normUser = extra.normUser;
+                        if (extra.normDeb) target.normDeb = extra.normDeb;
+                    }
+                    for (let m = matchIdxs.length - 1; m >= 1; m--) {
+                        parsedItems.splice(matchIdxs[m], 1);
+                    }
+                    target.rowRecord = cand.rowRecord;
+                    if (cand.normUser) target.normUser = cand.normUser;
+                    if (cand.normDeb) target.normDeb = cand.normDeb;
+                    if (cand.matchedCol) target.matchedCol = cand.matchedCol;
+                    continue;
+                }
+            }
+
+            parsedItems.push(cand);
         }
 
-        let totalValid = unassignedPayload.length;
-        for (const list of assignedByCollector.values()) totalValid += list.length;
-
-        if (totalValid === 0) {
+        if (parsedItems.length === 0) {
             throw new Error(`Tidak ditemukan baris data nasabah yang valid (${extractedRows.length} baris dibaca, semua dilewati karena Nama & NIK/ID kosong).`);
         }
 
+        const targetClientNorm = clientName.trim().toLowerCase();
+        const escapedClientPattern = clientName.replace(/[\\%_]/g, '\\$&');
+        const existingRows = [];
+        const fetchPageSize = 500;
+        let fetchFrom = 0;
+        while (true) {
+            submitBtn.innerText = `Cek Duplikat (${existingRows.length} data lama)...`;
+            const { data: pageData, error: fetchErr } = await supabase
+                .from('excel_debitur')
+                .select('id, client, debitur')
+                .ilike('client', escapedClientPattern)
+                .order('id', { ascending: true })
+                .range(fetchFrom, fetchFrom + fetchPageSize - 1);
+            if (fetchErr) throw new Error(`Gagal memeriksa duplikat: ${fetchErr.message}`);
+            const rows = pageData || [];
+            for (const r of rows) {
+                if (String(r.client || '').trim().toLowerCase() === targetClientNorm) {
+                    existingRows.push(r);
+                }
+            }
+            if (rows.length < fetchPageSize) break;
+            fetchFrom += fetchPageSize;
+        }
+
+        const existingByUser = new Map();
+        const existingByDeb = new Map();
+        for (const r of existingRows) {
+            let rawDeb = r.debitur;
+            if (typeof rawDeb === 'string') {
+                try { rawDeb = JSON.parse(rawDeb); } catch (_) { rawDeb = {}; }
+            }
+            const idObj = extractDebiturIdentity(rawDeb && typeof rawDeb === 'object' ? rawDeb : {});
+            const nU = normDupId(idObj.userIdCard);
+            const nD = normDupId(idObj.debiturId);
+            if (nU) {
+                if (!existingByUser.has(nU)) existingByUser.set(nU, []);
+                existingByUser.get(nU).push(r.id);
+            }
+            if (nD) {
+                if (!existingByDeb.has(nD)) existingByDeb.set(nD, []);
+                existingByDeb.get(nD).push(r.id);
+            }
+        }
+
+        const finalItems = [];
+        for (const item of parsedItems) {
+            const hitSet = new Set();
+            if (item.normUser && existingByUser.has(item.normUser)) {
+                for (const eid of existingByUser.get(item.normUser)) hitSet.add(eid);
+            }
+            if (item.normDeb && existingByDeb.has(item.normDeb)) {
+                for (const eid of existingByDeb.get(item.normDeb)) hitSet.add(eid);
+            }
+            item.oldIds = Array.from(hitSet);
+
+            if (item.oldIds.length > 0) {
+                const sharedIdxs = [];
+                for (let f = 0; f < finalItems.length; f++) {
+                    if (finalItems[f].oldIds.some(id => hitSet.has(id))) sharedIdxs.push(f);
+                }
+                if (sharedIdxs.length > 0) {
+                    dedupInFileCount++;
+                    const target = finalItems[sharedIdxs[0]];
+                    const mergedOld = new Set([...target.oldIds, ...item.oldIds]);
+                    for (let m = 1; m < sharedIdxs.length; m++) {
+                        const extra = finalItems[sharedIdxs[m]];
+                        if (extra.matchedCol) target.matchedCol = extra.matchedCol;
+                        for (const oid of extra.oldIds) mergedOld.add(oid);
+                        if (extra.normUser) target.normUser = extra.normUser;
+                        if (extra.normDeb) target.normDeb = extra.normDeb;
+                    }
+                    for (let m = sharedIdxs.length - 1; m >= 1; m--) {
+                        finalItems.splice(sharedIdxs[m], 1);
+                    }
+                    target.rowRecord = item.rowRecord;
+                    target.oldIds = Array.from(mergedOld);
+                    if (item.normUser) target.normUser = item.normUser;
+                    if (item.normDeb) target.normDeb = item.normDeb;
+                    if (item.matchedCol) target.matchedCol = item.matchedCol;
+                    continue;
+                }
+            }
+            finalItems.push(item);
+        }
+
+        const totalValid = finalItems.length;
         const chunkSize = 200;
+        const delChunkSize = 100;
         let insertedCount = 0;
         let autoAssignCount = 0;
+        let reassignedDupCount = 0;
+        let keptAssignedCount = 0;
+        let updatedUnassignedCount = 0;
+        let extraDupDeletedCount = 0;
+        let updateBlockedCount = 0;
 
         const runWithRetry = async (fn, label) => {
             let lastErr = null;
@@ -1973,11 +2100,168 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
                     }
                 }
             }
-            throw new Error(`${label} gagal: ${lastErr.message}. (Sudah tersimpan ${insertedCount} dari ${totalValid} baris — jangan langsung upload ulang file yang sama agar tidak dobel.)`);
+            throw new Error(`${label} gagal: ${lastErr.message}. (Sudah diproses ${insertedCount} dari ${totalValid} baris — cek data sebelum upload ulang.)`);
         };
 
-        for (let i = 0; i < unassignedPayload.length; i += chunkSize) {
-            const chunk = unassignedPayload.slice(i, i + chunkSize);
+        const deleteOldExcelAndAssign = async (ids, labelPrefix) => {
+            const uniqueIds = Array.from(new Set((ids || []).filter(v => v !== undefined && v !== null)));
+            for (let i = 0; i < uniqueIds.length; i += delChunkSize) {
+                const idChunk = uniqueIds.slice(i, i + delChunkSize);
+                await runWithRetry(async () => {
+                    const { error } = await supabase
+                        .from('penugasan_kolektor')
+                        .delete()
+                        .eq('sumber_tabel', 'excel_debitur')
+                        .in('debitur_id', idChunk);
+                    if (error) throw error;
+                }, `${labelPrefix} Hapus Penugasan ${i + 1}-${i + idChunk.length}`);
+            }
+            for (let i = 0; i < uniqueIds.length; i += delChunkSize) {
+                const idChunk = uniqueIds.slice(i, i + delChunkSize);
+                await runWithRetry(async () => {
+                    const { error } = await supabase
+                        .from('excel_debitur')
+                        .delete()
+                        .in('id', idChunk);
+                    if (error) throw error;
+                }, `${labelPrefix} Hapus Debitur Lama ${i + 1}-${i + idChunk.length}`);
+            }
+        };
+
+        const newUnassignedPayload = [];
+        const assignedByCollector = new Map();
+        const keepExistingItems = [];
+
+        for (const it of finalItems) {
+            if (it.matchedCol) {
+                if (!assignedByCollector.has(it.matchedCol.id)) {
+                    assignedByCollector.set(it.matchedCol.id, []);
+                }
+                assignedByCollector.get(it.matchedCol.id).push(it);
+            } else if (it.oldIds.length > 0) {
+                keepExistingItems.push(it);
+            } else {
+                newUnassignedPayload.push(it.rowRecord);
+            }
+        }
+
+        const compareIdAsc = (a, b) => {
+            const na = Number(a);
+            const nb = Number(b);
+            if (Number.isFinite(na) && Number.isFinite(nb) && String(a).trim() !== '' && String(b).trim() !== '') {
+                return na - nb;
+            }
+            return String(a).localeCompare(String(b));
+        };
+
+        if (keepExistingItems.length > 0) {
+            const keepCheckIds = Array.from(new Set(keepExistingItems.flatMap(it => it.oldIds)));
+            const existingAssignByDebId = new Map();
+            for (let i = 0; i < keepCheckIds.length; i += delChunkSize) {
+                const idChunk = keepCheckIds.slice(i, i + delChunkSize);
+                const pRows = await runWithRetry(async () => {
+                    const { data, error } = await supabase
+                        .from('penugasan_kolektor')
+                        .select('id, debitur_id, collector_id, status')
+                        .eq('sumber_tabel', 'excel_debitur')
+                        .in('debitur_id', idChunk);
+                    if (error) throw error;
+                    return data || [];
+                }, `Cek Penugasan Lama ${i + 1}-${i + idChunk.length}`);
+                for (const pr of pRows) {
+                    if (!existingAssignByDebId.has(pr.debitur_id)) existingAssignByDebId.set(pr.debitur_id, []);
+                    existingAssignByDebId.get(pr.debitur_id).push(pr);
+                }
+            }
+
+            const extraOldIdsToDelete = [];
+            const extraAssignIdsToDelete = [];
+            const updateTasks = [];
+
+            for (const it of keepExistingItems) {
+                const sortedOld = [...it.oldIds].sort(compareIdAsc);
+                const assignedOld = sortedOld.filter(id => (existingAssignByDebId.get(id) || []).length > 0);
+                const keepId = assignedOld.length > 0 ? assignedOld[assignedOld.length - 1] : sortedOld[sortedOld.length - 1];
+                const hasExistingAssign = assignedOld.length > 0;
+
+                for (const oid of sortedOld) {
+                    if (oid !== keepId) extraOldIdsToDelete.push(oid);
+                }
+
+                const keepAssignRows = existingAssignByDebId.get(keepId) || [];
+                if (keepAssignRows.length > 1) {
+                    const sortedAssign = [...keepAssignRows].sort((a, b) => compareIdAsc(a.id, b.id));
+                    for (let k = 0; k < sortedAssign.length - 1; k++) {
+                        extraAssignIdsToDelete.push(sortedAssign[k].id);
+                    }
+                }
+
+                updateTasks.push({ it, keepId, hasExistingAssign });
+            }
+
+            if (extraAssignIdsToDelete.length > 0) {
+                for (let i = 0; i < extraAssignIdsToDelete.length; i += delChunkSize) {
+                    const aChunk = extraAssignIdsToDelete.slice(i, i + delChunkSize);
+                    await runWithRetry(async () => {
+                        const { error } = await supabase
+                            .from('penugasan_kolektor')
+                            .delete()
+                            .in('id', aChunk);
+                        if (error) throw error;
+                    }, `Hapus Duplikat Penugasan ${i + 1}-${i + aChunk.length}`);
+                }
+            }
+
+            if (extraOldIdsToDelete.length > 0) {
+                await deleteOldExcelAndAssign(extraOldIdsToDelete, 'Bersihkan Duplikat');
+                extraDupDeletedCount += extraOldIdsToDelete.length;
+            }
+
+            const updBatchSize = 10;
+            for (let i = 0; i < updateTasks.length; i += updBatchSize) {
+                const batch = updateTasks.slice(i, i + updBatchSize);
+                submitBtn.innerText = `Perbarui Data Lama ${insertedCount}/${totalValid}...`;
+                await Promise.all(batch.map(async ({ it, keepId, hasExistingAssign }) => {
+                    const updatedRows = await runWithRetry(async () => {
+                        const { data, error } = await supabase
+                            .from('excel_debitur')
+                            .update({
+                                tanggal_upload: it.rowRecord.tanggal_upload,
+                                client: it.rowRecord.client,
+                                alamat_lengkap: it.rowRecord.alamat_lengkap,
+                                kelurahan: it.rowRecord.kelurahan,
+                                kecamatan: it.rowRecord.kecamatan,
+                                kota_kabupaten: it.rowRecord.kota_kabupaten,
+                                kodepos: it.rowRecord.kodepos,
+                                provinsi: it.rowRecord.provinsi,
+                                debitur: it.rowRecord.debitur
+                            })
+                            .eq('id', keepId)
+                            .select('id');
+                        if (error) throw error;
+                        return data || [];
+                    }, `Update ID ${keepId}`);
+
+                    if (updatedRows.length > 0) {
+                        if (hasExistingAssign) keptAssignedCount++;
+                        else updatedUnassignedCount++;
+                    } else if (!hasExistingAssign) {
+                        await runWithRetry(async () => {
+                            const { error } = await supabase.from('excel_debitur').insert([it.rowRecord]);
+                            if (error) throw error;
+                        }, `Simpan Ulang ID ${keepId}`);
+                        await deleteOldExcelAndAssign([keepId], 'Ganti Antrean');
+                        updatedUnassignedCount++;
+                    } else {
+                        updateBlockedCount++;
+                    }
+                }));
+                insertedCount += batch.length;
+            }
+        }
+
+        for (let i = 0; i < newUnassignedPayload.length; i += chunkSize) {
+            const chunk = newUnassignedPayload.slice(i, i + chunkSize);
             submitBtn.innerText = `Menyimpan ${insertedCount}/${totalValid} Baris...`;
             await runWithRetry(async () => {
                 const { error } = await supabase.from('excel_debitur').insert(chunk);
@@ -1986,18 +2270,30 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             insertedCount += chunk.length;
         }
 
-        for (const [collectorId, rows] of assignedByCollector.entries()) {
-            for (let i = 0; i < rows.length; i += chunkSize) {
-                const chunk = rows.slice(i, i + chunkSize);
+        for (const [collectorId, items] of assignedByCollector.entries()) {
+            for (let i = 0; i < items.length; i += chunkSize) {
+                const chunkItems = items.slice(i, i + chunkSize);
+                const chunkRecords = chunkItems.map(it => it.rowRecord);
+                const oldIdsToRemove = Array.from(new Set(chunkItems.flatMap(it => it.oldIds)));
+                const dupItemsInChunk = chunkItems.filter(it => it.oldIds.length > 0).length;
+
                 submitBtn.innerText = `Menyimpan & Menugaskan ${insertedCount}/${totalValid}...`;
                 const insertedIds = await runWithRetry(async () => {
                     const { data, error } = await supabase
                         .from('excel_debitur')
-                        .insert(chunk)
+                        .insert(chunkRecords)
                         .select('id');
                     if (error) throw error;
                     return data || [];
-                }, `Batch FC ${insertedCount + 1}-${insertedCount + chunk.length}`);
+                }, `Batch FC ${insertedCount + 1}-${insertedCount + chunkRecords.length}`);
+
+                if (oldIdsToRemove.length > 0) {
+                    await deleteOldExcelAndAssign(oldIdsToRemove, 'Ganti FC Lama');
+                    reassignedDupCount += dupItemsInChunk;
+                    if (oldIdsToRemove.length > dupItemsInChunk) {
+                        extraDupDeletedCount += (oldIdsToRemove.length - dupItemsInChunk);
+                    }
+                }
 
                 insertedCount += insertedIds.length;
                 if (insertedIds.length > 0) {
@@ -2016,6 +2312,7 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             }
         }
 
+
         let msgSuccess = `✅ UPLOAD BERHASIL!\n\n• Sumber: ${selectedSheetInfo}\n• Baris mentah terbaca: ${extractedRows.length}\n• Berhasil masuk DB: ${insertedCount} baris`;
         if (skippedEmpty > 0) {
             msgSuccess += `\n• Dilewati (Nama & NIK kosong): ${skippedEmpty} baris (contoh baris Excel: ${skippedSamples.join(', ')})`;
@@ -2029,6 +2326,26 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
         if (unmatchedFC.size > 0) {
             msgSuccess += `\n• ⚠️ Nama FC tidak ditemukan di akun kolektor (masuk antrean): ${Array.from(unmatchedFC).join(', ')}`;
         }
+
+        if (dedupInFileCount > 0) {
+            msgSuccess += `\n• 🔁 Duplikat dalam file digabung: ${dedupInFileCount} baris`;
+        }
+        if (reassignedDupCount > 0) {
+            msgSuccess += `\n• 🔄 Duplikat diganti & dipindah FC: ${reassignedDupCount} data (penugasan FC lama dihapus)`;
+        }
+        if (keptAssignedCount > 0) {
+            msgSuccess += `\n• 📌 Duplikat diperbarui, FC lama dipertahankan: ${keptAssignedCount} data`;
+        }
+        if (updatedUnassignedCount > 0) {
+            msgSuccess += `\n• ✏️ Duplikat di antrean diperbarui: ${updatedUnassignedCount} data`;
+        }
+        if (extraDupDeletedCount > 0) {
+            msgSuccess += `\n• 🧹 Data ganda lama dibersihkan: ${extraDupDeletedCount} baris`;
+        }
+        if (updateBlockedCount > 0) {
+            msgSuccess += `\n• ⚠️ ${updateBlockedCount} data lama belum ter-update (aktifkan policy UPDATE untuk tabel excel_debitur di Supabase).`;
+        }
+
 
         alert(msgSuccess);
         closeExcelModal();
