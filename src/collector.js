@@ -171,10 +171,11 @@ function formatRupiahDisplay(val) {
     }).format(num);
 }
 
-function formatDateDisplayValue(val, { isBirthdate = false, allowNumberSerial = true } = {}) {
+function formatDateDisplayValue(val, { isBirthdate = false, allowNumberSerial = true, _noEmbed = false } = {}) {
     if (val === undefined || val === null) return null;
 
     const pad2 = (n) => String(n).padStart(2, '0');
+    const isMaskToken = (t) => /^(?:xx|\*\*)$/i.test(String(t));
     const makeResult = (y, m, d) => {
         if (y < 1900 || y > 2150 || m < 1 || m > 12 || d < 1 || d > 31) return null;
         const dt = new Date(y, m - 1, d);
@@ -204,37 +205,76 @@ function formatDateDisplayValue(val, { isBirthdate = false, allowNumberSerial = 
     }
 
     const str = String(val).trim();
-    if (!str || str === '-' || str === '.' || str === '0' || /^0+[\/\-]0+[\/\-]0+$/.test(str)) {
+    if (!str || str === '-' || str === '.' || str === '0' || /^0+[\/\-.\s]+0+[\/\-.\s]+0+$/.test(str)) {
         return null;
     }
 
     if (/^\d{5}(?:\.\d+)?$/.test(str)) {
         const numVal = Number(str);
         if (allowNumberSerial && numVal >= 10000 && numVal < 90000) {
-            return formatDateDisplayValue(numVal, { isBirthdate, allowNumberSerial: true });
+            return formatDateDisplayValue(numVal, { isBirthdate, allowNumberSerial: true, _noEmbed: true });
         }
     }
 
-    if (/^\d{8}$/.test(str)) {
-        const y = parseInt(str.slice(0, 4), 10);
-        const m = parseInt(str.slice(4, 6), 10);
-        const d = parseInt(str.slice(6, 8), 10);
+    if (/^\d{8}(?:\.0+)?$/.test(str)) {
+        const clean8 = str.slice(0, 8);
+        const y = parseInt(clean8.slice(0, 4), 10);
+        const m = parseInt(clean8.slice(4, 6), 10);
+        const d = parseInt(clean8.slice(6, 8), 10);
         const res = makeResult(y, m, d);
         if (res) return res;
     }
 
-    const isoMatch = str.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T\s].*)?$/);
-    if (isoMatch) {
-        return makeResult(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10), parseInt(isoMatch[3], 10));
+    // Format tahun di depan fleksibel: 1990/.05 /.12, 1990-05-12, 1990/.xx /.xx, 1990.5.2
+    const ymdFlex = str.match(/^(\d{4})\s*[-\/.,]+\s*(\d{1,2}|xx|\*\*)\s*[-\/.,]+\s*(\d{1,2}|xx|\*\*)(?:[T\s].*)?$/i);
+    if (ymdFlex) {
+        const y = parseInt(ymdFlex[1], 10);
+        const p1 = ymdFlex[2];
+        const p2 = ymdFlex[3];
+        const m1 = isMaskToken(p1);
+        const m2 = isMaskToken(p2);
+
+        if (!m1 && !m2) {
+            const n1 = parseInt(p1, 10);
+            const n2 = parseInt(p2, 10);
+            if (n1 > 12 && n1 <= 31 && n2 >= 1 && n2 <= 12) {
+                return makeResult(y, n2, n1);
+            }
+            const strictRes = makeResult(y, n1, n2);
+            if (strictRes) return strictRes;
+            if (isBirthdate && y >= 1900 && y <= 2150 && (n1 === 0 || n2 === 0)) {
+                return `${n2 === 0 ? '00' : pad2(n2)}/${n1 === 0 ? '00' : pad2(n1)}/${y}`;
+            }
+        } else if (isBirthdate && y >= 1900 && y <= 2150) {
+            const mStr = m1 ? 'XX' : pad2(parseInt(p1, 10));
+            const dStr = m2 ? 'XX' : pad2(parseInt(p2, 10));
+            return `${dStr}/${mStr}/${y}`;
+        }
     }
 
-    const dmyMatch = str.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})(?:\s.*)?$/);
-    if (dmyMatch) {
-        const p1 = parseInt(dmyMatch[1], 10);
-        const p2 = parseInt(dmyMatch[2], 10);
-        const y = expandYear(parseInt(dmyMatch[3], 10));
-        if (p2 > 12 && p1 <= 12) return makeResult(y, p1, p2);
-        return makeResult(y, p2, p1);
+    // Format tanggal/bulan di depan fleksibel: 12/.05 /.1990, 12-05-1990, xx/xx/1990
+    const dmyFlex = str.match(/^(\d{1,2}|xx|\*\*)\s*[-\/.,]+\s*(\d{1,2}|xx|\*\*)\s*[-\/.,]+\s*(\d{2,4})(?:\s.*)?$/i);
+    if (dmyFlex) {
+        const p1 = dmyFlex[1];
+        const p2 = dmyFlex[2];
+        const y = expandYear(parseInt(dmyFlex[3], 10));
+        const m1 = isMaskToken(p1);
+        const m2 = isMaskToken(p2);
+
+        if (!m1 && !m2) {
+            const n1 = parseInt(p1, 10);
+            const n2 = parseInt(p2, 10);
+            if (n2 > 12 && n1 <= 12) return makeResult(y, n1, n2);
+            const strictRes = makeResult(y, n2, n1);
+            if (strictRes) return strictRes;
+            if (isBirthdate && y >= 1900 && y <= 2150 && (n1 === 0 || n2 === 0)) {
+                return `${n1 === 0 ? '00' : pad2(n1)}/${n2 === 0 ? '00' : pad2(n2)}/${y}`;
+            }
+        } else if (isBirthdate && y >= 1900 && y <= 2150) {
+            const dStr = m1 ? 'XX' : pad2(parseInt(p1, 10));
+            const mStr = m2 ? 'XX' : pad2(parseInt(p2, 10));
+            return `${dStr}/${mStr}/${y}`;
+        }
     }
 
     const monthMap = {
@@ -270,6 +310,25 @@ function formatDateDisplayValue(val, { isBirthdate = false, allowNumberSerial = 
         if (m) return makeResult(parseInt(textYMD[1], 10), m, parseInt(textYMD[3], 10));
     }
 
+    // Jika TTL berisi kota + tanggal, mis. "SURABAYA, 1990/.05 /.12" atau "SURABAYA, 1990/.xx /.xx"
+    if (isBirthdate && !_noEmbed) {
+        const embeddedPatterns = [
+            /\b(\d{4}\s*[-\/.,]+\s*(?:\d{1,2}|xx|\*\*)\s*[-\/.,]+\s*(?:\d{1,2}|xx|\*\*))/i,
+            /\b(\d{1,2}\s*[-\/.,]+\s*\d{1,2}\s*[-\/.,]+\s*\d{2,4})\b/,
+            /\b(\d{1,2}[-\s\/.,]+(?:jan|feb|mar|apr|mei|may|jun|jul|agu|ags|aug|sep|sept|okt|oct|nov|des|dec)[a-z]*[-\s\/.,]+\d{2,4})\b/i
+        ];
+        for (const rgx of embeddedPatterns) {
+            const match = str.match(rgx);
+            if (match && match[1]) {
+                const parsedPart = formatDateDisplayValue(match[1], { isBirthdate: true, allowNumberSerial: false, _noEmbed: true });
+                if (parsedPart) {
+                    const pos = str.indexOf(match[1]);
+                    return `${str.slice(0, pos)}${parsedPart}${str.slice(pos + match[1].length)}`.trim();
+                }
+            }
+        }
+    }
+
     return null;
 }
 
@@ -279,10 +338,18 @@ function isLikelyDateValue(val) {
     const str = val.trim();
     if (!str || str === '-' || str === '.' || str === '0') return false;
     if (/rp\.?|idr/i.test(str)) return false;
-    if (/^\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s].*)?$/.test(str)) return Boolean(formatDateDisplayValue(str));
-    if (/^\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}(?:\s.*)?$/.test(str)) return Boolean(formatDateDisplayValue(str));
-    if (/[a-zA-Z]{3,}/.test(str)) return Boolean(formatDateDisplayValue(str));
-    if (/^\d{8}$/.test(str)) return Boolean(formatDateDisplayValue(str));
+    if (/^\d{4}\s*[-\/.,]+\s*(?:\d{1,2}|xx|\*\*)\s*[-\/.,]+\s*(?:\d{1,2}|xx|\*\*)(?:[T\s].*)?$/i.test(str)) {
+        return Boolean(formatDateDisplayValue(str, { isBirthdate: true, allowNumberSerial: false }));
+    }
+    if (/^\d{1,2}\s*[-\/.,]+\s*\d{1,2}\s*[-\/.,]+\s*\d{2,4}(?:\s.*)?$/.test(str)) {
+        return Boolean(formatDateDisplayValue(str, { isBirthdate: true, allowNumberSerial: false }));
+    }
+    if (/[a-zA-Z]{3,}/.test(str)) {
+        return Boolean(formatDateDisplayValue(str, { isBirthdate: true, allowNumberSerial: false }));
+    }
+    if (/^\d{8}(?:\.0+)?$/.test(str)) {
+        return Boolean(formatDateDisplayValue(str, { isBirthdate: true, allowNumberSerial: false }));
+    }
     return false;
 }
 
@@ -296,8 +363,10 @@ function classifyFieldFormat(rawKey, value, { isExcelDateCellFlag = false } = {}
         /\b(birth\s*date|birthdate|dob|date\s*of\s*birth|tgl\s*lahir|tanggal\s*lahir)\b/.test(nk)) {
         return 'birthdate';
     }
-    if (nk === 'ttl' && isLikelyDateValue(value)) {
-        return 'birthdate';
+    if (nk === 'ttl' || /^tempat[\s\/]*(?:tgl|tanggal)[\s\/]*lahir$/.test(nk)) {
+        if (isLikelyDateValue(value) || Boolean(formatDateDisplayValue(value, { isBirthdate: true }))) {
+            return 'birthdate';
+        }
     }
     if (/^(expired\s*date|expire\s*date|expiry\s*date|exp\s*date|expired|expiry|valid\s*thru|masa\s*berlaku|tgl\s*expired?|tanggal\s*expired?|tgl\s*exp|tanggal\s*exp)$/.test(nk) ||
         /\b(expired?\s*date|expiry\s*date|exp\s*date|tgl\s*expired?|tanggal\s*expired?|valid\s*thru|masa\s*berlaku)\b/.test(nk)) {
@@ -377,19 +446,21 @@ function extractDualIdentifiers(rawData, fallbackNik, isValidFn) {
 
     const userExact = [
         'user id/no kartu', 'user id / no kartu', 'user id/ no kartu', 'userid/no kartu',
-        'no nasabah/ no kartu', 'no nasabah/no kartu', 'no kartu', 'no. kartu', 'no_kartu',
-        'card no', 'card number', 'user id', 'user_id', 'userid',
+        'no nasabah/ no kartu', 'no nasabah/no kartu',
+        'user id', 'user_id', 'userid', 'user', 'user no', 'no user', 'no. user',
+        'no kartu', 'no. kartu', 'no_kartu', 'card no', 'card number',
         'no nasabah', 'no_nasabah', 'no akun', 'no_akun', 'account no', 'nik'
     ];
     let userKey = null;
     for (const target of userExact) {
-        const hit = keys.find(k => k.trim().toLowerCase() === target && isValidFn(data[k]));
+        const hit = keys.find(k => (k.trim().toLowerCase() === target || normalizeKeyForMatch(k) === target) && isValidFn(data[k]));
         if (hit) { userKey = hit; break; }
     }
     if (!userKey) {
         userKey = keys.find(k => {
             const lk = k.trim().toLowerCase();
-            return (lk.includes('user id') || lk.includes('userid') || lk.includes('no kartu') || lk.includes('card no') || lk.includes('card number') || lk.includes('no nasabah') || lk.includes('no akun') || lk.includes('nik')) &&
+            const nk = normalizeKeyForMatch(k);
+            return (nk === 'user' || lk.includes('user id') || lk.includes('userid') || lk.includes('no kartu') || lk.includes('card no') || lk.includes('card number') || lk.includes('no nasabah') || lk.includes('no akun') || lk.includes('nik')) &&
                    !lk.includes('debitur') && !lk.includes('debtor') && !lk.includes('kantor') && !lk.includes('ec') && !lk.includes('ibu') && lk !== 'va' &&
                    isValidFn(data[k]);
         }) || null;
@@ -402,7 +473,7 @@ function extractDualIdentifiers(rawData, fallbackNik, isValidFn) {
     ];
     let debiturKey = null;
     for (const target of debiturExact) {
-        const hit = keys.find(k => k.trim().toLowerCase() === target && k !== userKey && isValidFn(data[k]));
+        const hit = keys.find(k => (k.trim().toLowerCase() === target || normalizeKeyForMatch(k) === target) && k !== userKey && isValidFn(data[k]));
         if (hit) { debiturKey = hit; break; }
     }
     if (!debiturKey) {
@@ -424,6 +495,175 @@ function extractDualIdentifiers(rawData, fallbackNik, isValidFn) {
     }
 
     return { userIdCard, debiturId, userKey, debiturKey };
+}
+
+function extractDualAddresses(rawData, fallbackAlamatLengkap, isValidFn) {
+    const data = rawData || {};
+    const normMap = {};
+    for (const [k, v] of Object.entries(data)) {
+        const cleanK = k.trim().toUpperCase().replace(/[_\s]+/g, ' ');
+        if (!(cleanK in normMap) || !isValidFn(normMap[cleanK])) {
+            normMap[cleanK] = v;
+        }
+    }
+
+    const normText = (s) => String(s || '')
+        .toLowerCase()
+        .replace(/^alamat\s+[^:]+:\s*/i, '')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const kelTemplate = isValidFn(normMap['KEL']) ? String(normMap['KEL']).trim() : (isValidFn(normMap['KELURAHAN']) ? String(normMap['KELURAHAN']).trim() : null);
+    const kecTemplate = isValidFn(normMap['KEC']) ? String(normMap['KEC']).trim() : (isValidFn(normMap['KECAMATAN']) ? String(normMap['KECAMATAN']).trim() : null);
+    const kotaTemplate = isValidFn(normMap['KOTA']) ? String(normMap['KOTA']).trim() : (isValidFn(normMap['CITY']) ? String(normMap['CITY']).trim() : null);
+    const posTemplate = isValidFn(normMap['KODE POS']) ? String(normMap['KODE POS']).trim() : (isValidFn(normMap['KODEPOS']) ? String(normMap['KODEPOS']).trim() : null);
+    const extraWilayah = [kelTemplate, kecTemplate, kotaTemplate, posTemplate];
+
+    const appendArea = (addr) => {
+        if (!addr) return '';
+        const missing = extraWilayah.filter(w => w && !addr.toLowerCase().includes(w.toLowerCase()));
+        return missing.length > 0 ? `${addr}, ${missing.join(', ')}` : addr;
+    };
+
+    // 1. Cari ALAMAT KTP (diprioritaskan sebagai Alamat Lengkap)
+    let alamatKtp = '';
+    const ktpPriority = ['ALAMAT KTP', 'ADDR KTP', 'ADDRESS KTP', 'KTP ADDRESS', 'KTP ALAMAT'];
+    for (const col of ktpPriority) {
+        if (isValidFn(normMap[col])) {
+            alamatKtp = String(normMap[col]).trim();
+            break;
+        }
+    }
+    if (!alamatKtp) {
+        const ktpKey = Object.keys(normMap).find(k => {
+            return (k.includes('ALAMAT') || k.includes('ADDRESS')) &&
+                k.includes('KTP') &&
+                !k.includes('KANTOR') && !k.includes('OFFICE') && !k.includes('EC') && !k.includes('EMERGENCY');
+        });
+        if (ktpKey && isValidFn(normMap[ktpKey])) {
+            alamatKtp = String(normMap[ktpKey]).trim();
+        }
+    }
+
+    // 2. Cari alamat kedua / lainnya agar bisa tampil 2-2nya bila berbeda
+    const otherCandidates = [];
+    const namedOtherCols = [
+        ['ALAMAT MAIN', 'Alamat Main'],
+        ['ALAMAT UTAMA', 'Alamat Utama'],
+        ['ALAMAT LENGKAP', 'Alamat Lengkap'],
+        ['ALAMAT DOMISILI', 'Alamat Domisili'],
+        ['ALAMAT RUMAH', 'Alamat Rumah'],
+        ['ALAMAT TINGGAL', 'Alamat Tinggal'],
+        ['ALAMAT SEKARANG', 'Alamat Sekarang'],
+        ['ALAMAT SURAT', 'Alamat Surat'],
+        ['ALAMAT', 'Alamat'],
+        ['ADDRESS', 'Alamat'],
+        ['FULL ADDRESS', 'Alamat Lengkap']
+    ];
+    for (const [col, label] of namedOtherCols) {
+        if (isValidFn(normMap[col])) {
+            otherCandidates.push({ label, val: String(normMap[col]).trim() });
+        }
+    }
+    const parts14 = ['ALAMAT 1', 'ALAMAT 2', 'ALAMAT 3', 'ALAMAT 4']
+        .map(col => isValidFn(normMap[col]) ? String(normMap[col]).trim() : null)
+        .filter(Boolean);
+    if (parts14.length > 0) {
+        otherCandidates.push({ label: 'Alamat Utama', val: parts14.join(', ') });
+    }
+    if (otherCandidates.length === 0) {
+        const fallbackKey = Object.keys(normMap).find(k => {
+            return (k.includes('ALAMAT') || k.includes('ADDRESS')) &&
+                !k.includes('KTP') && !k.includes('KANTOR') && !k.includes('OFFICE') &&
+                !k.includes('EC') && !k.includes('EMERGENCY') && !k.includes('PERUSAHAAN') && !k.includes('KERJA');
+        });
+        if (fallbackKey && isValidFn(normMap[fallbackKey])) {
+            otherCandidates.push({ label: 'Alamat Lain', val: String(normMap[fallbackKey]).trim() });
+        }
+    }
+
+    let alamatOther = '';
+    let otherLabel = '';
+    const normKtp = normText(alamatKtp);
+    for (const cand of otherCandidates) {
+        const nCand = normText(cand.val);
+        if (!nCand) continue;
+        if (!normKtp || nCand !== normKtp) {
+            alamatOther = cand.val;
+            otherLabel = cand.label;
+            break;
+        }
+    }
+
+    // 3. Fallback ke db.alamat_lengkap tersimpan (mis. data lama sebelum patch)
+    if (!alamatOther && isValidFn(fallbackAlamatLengkap)) {
+        const fbStr = String(fallbackAlamatLengkap).trim();
+        if (fbStr !== '-') {
+            const segments = fbStr.split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+            for (const seg of segments) {
+                const lblMatch = seg.match(/^(Alamat\s+[^:]+):\s*(.+)$/i);
+                const segLabel = lblMatch ? lblMatch[1].trim() : 'Alamat Tersimpan';
+                const segVal = lblMatch ? lblMatch[2].trim() : seg;
+                if (!isValidFn(segVal)) continue;
+
+                const nSeg = normText(segVal);
+                if (!alamatKtp && /ktp/i.test(segLabel)) {
+                    alamatKtp = segVal;
+                    continue;
+                }
+                if (alamatKtp) {
+                    const nK = normText(alamatKtp);
+                    if (nSeg === nK) continue;
+                    if (nK.length >= 6 && nSeg.includes(nK)) {
+                        alamatKtp = segVal;
+                        continue;
+                    }
+                    if (nSeg.length >= 6 && nK.includes(nSeg)) continue;
+                }
+                if (!alamatOther) {
+                    alamatOther = segVal;
+                    otherLabel = segLabel;
+                }
+            }
+        }
+    }
+
+    let alamatKtpFull = alamatKtp;
+    let alamatOtherFull = alamatOther;
+    if (alamatKtpFull && alamatOtherFull) {
+        alamatOtherFull = appendArea(alamatOtherFull);
+    } else if (alamatKtpFull) {
+        alamatKtpFull = appendArea(alamatKtpFull);
+    } else if (alamatOtherFull) {
+        alamatOtherFull = appendArea(alamatOtherFull);
+    }
+
+    const hasBoth = Boolean(alamatKtpFull && alamatOtherFull && normText(alamatKtpFull) !== normText(alamatOtherFull));
+    let combinedText = '';
+    if (hasBoth) {
+        combinedText = `Alamat KTP: ${alamatKtpFull} | ${otherLabel || 'Alamat Lain'}: ${alamatOtherFull}`;
+    } else if (alamatKtpFull) {
+        combinedText = alamatKtpFull;
+    } else if (alamatOtherFull) {
+        combinedText = alamatOtherFull;
+    } else {
+        combinedText = extraWilayah.filter(Boolean).join(', ');
+    }
+
+    return {
+        kelTemplate,
+        kecTemplate,
+        kotaTemplate,
+        posTemplate,
+        hasBoth,
+        primaryLabel: alamatKtpFull ? 'Alamat KTP' : (otherLabel || 'Alamat Lengkap'),
+        primaryAddr: alamatKtpFull || alamatOtherFull || '',
+        secondaryLabel: hasBoth ? (otherLabel || 'Alamat Lain') : '',
+        secondaryAddr: hasBoth ? alamatOtherFull : '',
+        combinedText,
+        mapsQuery: alamatKtpFull || alamatOtherFull || extraWilayah.filter(Boolean).join(', ') || ''
+    };
 }
 
 
@@ -449,7 +689,7 @@ function getDebiturAmount(contactInfo) {
     for (const target of fallbackPriority) {
         const found = entries.find(([k, v]) => {
             const nk = normalizeKeyForMatch(k);
-            if (/(date|tgl|tanggal|dt|payment|pay|paid|min|minimum)/.test(nk)) return false;
+            if (/\b(date|tgl|tanggal|dt|payment|pay|paid|min|minimum)\b/.test(nk)) return false;
             return (nk === target || (target !== 'amount' && nk.includes(target))) && isValidVal(v);
         });
         if (found) {
@@ -475,32 +715,8 @@ function getDebiturPhone(contactInfo) {
 }
 
 function getDebiturFullAddress(db, contactInfo) {
-    if (isValidVal(db.alamat_lengkap)) return String(db.alamat_lengkap).trim();
-    if (!contactInfo) return '-';
-
-    const norm = {};
-    for (const [k, v] of Object.entries(contactInfo)) {
-        norm[k.trim().toUpperCase()] = v;
-    }
-
-    let baseAddr = '';
-    if (isValidVal(norm['ALAMAT MAIN'])) {
-        baseAddr = String(norm['ALAMAT MAIN']).trim();
-    } else if (isValidVal(norm['ALAMAT KTP'])) {
-        baseAddr = String(norm['ALAMAT KTP']).trim();
-    } else {
-        const parts = ['ALAMAT 1', 'ALAMAT 2', 'ALAMAT 3', 'ALAMAT 4']
-            .map(c => isValidVal(norm[c]) ? String(norm[c]).trim() : null)
-            .filter(Boolean);
-        baseAddr = parts.join(', ');
-    }
-
-    const areaParts = ['KEL', 'KEC', 'KOTA', 'KODE POS']
-        .map(c => isValidVal(norm[c]) ? String(norm[c]).trim() : null)
-        .filter(w => w && !baseAddr.toLowerCase().includes(w.toLowerCase()));
-
-    const combined = [baseAddr, ...areaParts].filter(Boolean).join(', ');
-    return combined || '-';
+    const addrInfo = extractDualAddresses(contactInfo, db ? db.alamat_lengkap : null, isValidVal);
+    return addrInfo.combinedText || '-';
 }
 
 // ==========================================
@@ -947,6 +1163,7 @@ async function renderTaskPage() {
 // ==========================================
 function formatTemplateLabel(rawKey) {
     const k = rawKey.trim().toUpperCase();
+    if (normalizeKeyForMatch(rawKey) === 'user') return 'USER (USER ID)';
     if (k === 'KOTA.1' || k === 'KOTA_1') return 'KOTA KANTOR';
     if (k === 'KODE POS.1' || k === 'KODE POS_1') return 'KODE POS KANTOR';
     if (k === 'KOTA.2' || k === 'KOTA_2') return 'KOTA EC';
@@ -973,9 +1190,21 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded) {
     const infoData = JSON.parse(decodeURIComponent(jsonStrEncoded));
 
     document.getElementById('detail_nama').innerText = nama;
-    document.getElementById('detail_alamat').innerText = alamat;
 
-    const queryMaps = alamat !== '-' ? alamat : (nama + ' ' + (infoData.KOTA || infoData.KEC || infoData.KECAMATAN || ''));
+    const addrInfo = extractDualAddresses(infoData, alamat, isValidVal);
+    const detailAlamatEl = document.getElementById('detail_alamat');
+    if (addrInfo.hasBoth) {
+        detailAlamatEl.innerHTML =
+            `<span class="block"><span class="block text-[9px] font-black text-emerald-700 uppercase tracking-wider mb-0.5">${escapeHtmlText(addrInfo.primaryLabel)}</span>${escapeHtmlText(addrInfo.primaryAddr)}</span>` +
+            `<span class="block mt-2 pt-2 border-t border-slate-100"><span class="block text-[9px] font-black text-blue-700 uppercase tracking-wider mb-0.5">${escapeHtmlText(addrInfo.secondaryLabel)}</span>${escapeHtmlText(addrInfo.secondaryAddr)}</span>`;
+    } else if (addrInfo.primaryAddr) {
+        detailAlamatEl.innerHTML =
+            `<span class="block"><span class="block text-[9px] font-black text-emerald-700 uppercase tracking-wider mb-0.5">${escapeHtmlText(addrInfo.primaryLabel)}</span>${escapeHtmlText(addrInfo.primaryAddr)}</span>`;
+    } else {
+        detailAlamatEl.innerText = alamat || '-';
+    }
+
+    const queryMaps = addrInfo.mapsQuery || (alamat && alamat !== '-' ? alamat.replace(/^Alamat\s+[^:]+:\s*/i, '') : '') || (nama + ' ' + (infoData.KOTA || infoData.KEC || infoData.KECAMATAN || ''));
     document.getElementById('btn_maps_link').href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryMaps)}`;
 
     const listContainer = document.getElementById('detail_json_list');
@@ -990,14 +1219,15 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded) {
 
     for (const [key, value] of Object.entries(infoData)) {
         const lowerKey = key.trim().toLowerCase();
+        const nk = normalizeKeyForMatch(key);
         if (lowerKey === 'nama nasabah' || lowerKey === 'nama' || lowerKey === 'name' || lowerKey === '_sumber') continue;
 
         const fieldType = classifyFieldFormat(key, value);
-        const isDupLastPay = /[._]\d+$/.test(key.trim()) && /^(last\s*pay(?:ment)?)$/.test(normalizeKeyForMatch(key));
+        const isDupLastPay = /[._]\d+$/.test(key.trim()) && /^(last\s*pay(?:ment)?)$/.test(nk);
 
         let cleanKey = formatTemplateLabel(key);
         if (isDupLastPay) {
-            cleanKey = normalizeKeyForMatch(key).toUpperCase() + (fieldType === 'date' ? ' (TGL)' : ' (RP)');
+            cleanKey = nk.toUpperCase() + (fieldType === 'date' ? ' (TGL)' : ' (RP)');
         }
 
         let cleanValue = (value !== undefined && value !== null && String(value).trim() !== '') ? String(value).trim() : '-';
@@ -1032,7 +1262,8 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded) {
             </div>
         `;
 
-        if (lowerKey.match(/^(no\s*nasabah\/?\s*no\s*kartu|no\s*kartu|no\s*nasabah|no\s*debitur|no\s*akun|debtor|debtor\s*id|debitur\s*id|id\s*debitur|user\s*id|userid|user_id|nik|cif|customer\s*id|cust\s*id|card\s*no|card\s*number)$/) ||
+        if (nk === 'user' || nk === 'user no' || nk === 'no user' ||
+            lowerKey.match(/^(no\s*nasabah\/?\s*no\s*kartu|no\s*kartu|no\s*nasabah|no\s*debitur|no\s*akun|debtor|debtor\s*id|debitur\s*id|id\s*debitur|user\s*id|userid|user_id|nik|cif|customer\s*id|cust\s*id|card\s*no|card\s*number)$/) ||
             lowerKey.includes('no kartu') || lowerKey.includes('no nasabah') || lowerKey.includes('no debitur') ||
             lowerKey.includes('debitur id') || lowerKey.includes('debtor id') || lowerKey.includes('id debitur') ||
             lowerKey.includes('user id') || lowerKey.includes('userid')) {
