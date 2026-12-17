@@ -223,6 +223,431 @@ function parseDateDDMMYYYY(val) {
     return null;
 }
 
+function normalizeKeyForMatch(rawKey) {
+    return String(rawKey || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[._]\d+$/, '')
+        .replace(/[_\s]+/g, ' ')
+        .trim();
+}
+
+function parseNominalNumber(val) {
+    if (val === undefined || val === null) return null;
+    if (typeof val === 'number') {
+        return Number.isFinite(val) ? Math.round(val) : null;
+    }
+    let str = String(val).trim();
+    if (str === '' || str === '-' || str === '.' || str.toLowerCase() === 'null') return null;
+
+    let isNeg = false;
+    if (/^\(.*\)$/.test(str)) {
+        isNeg = true;
+        str = str.slice(1, -1).trim();
+    }
+    str = str.replace(/rp\.?|idr|\s/gi, '');
+    if (str.startsWith('-')) {
+        isNeg = true;
+        str = str.slice(1);
+    } else if (str.startsWith('+')) {
+        str = str.slice(1);
+    }
+
+    if (/^\d+(?:\.\d+)?e[+-]?\d+$/i.test(str)) {
+        const expNum = Number(str);
+        if (Number.isFinite(expNum)) return Math.round(isNeg ? -expNum : expNum);
+    }
+
+    str = str.replace(/[^\d.,]/g, '');
+    if (!str) return null;
+
+    const hasDot = str.includes('.');
+    const hasComma = str.includes(',');
+    let normalized = str;
+
+    if (hasDot && hasComma) {
+        if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
+            normalized = str.replace(/\./g, '').replace(',', '.');
+        } else {
+            normalized = str.replace(/,/g, '');
+        }
+    } else if (hasComma) {
+        const parts = str.split(',');
+        if (parts.length === 2 && parts[1].length <= 2) {
+            normalized = parts[0] + '.' + parts[1];
+        } else {
+            normalized = str.replace(/,/g, '');
+        }
+    } else if (hasDot) {
+        const parts = str.split('.');
+        if (parts.length === 2 && parts[1].length <= 2) {
+            normalized = str;
+        } else {
+            normalized = str.replace(/\./g, '');
+        }
+    }
+
+    const num = Number(normalized);
+    if (!Number.isFinite(num)) return null;
+    const rounded = Math.round(num);
+    return isNeg ? -rounded : rounded;
+}
+
+function formatRupiahDisplay(val) {
+    const num = parseNominalNumber(val);
+    if (num === null) return '-';
+    return new Intl.NumberFormat('id-ID', {
+        style: 'currency',
+        currency: 'IDR',
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0
+    }).format(num);
+}
+
+function formatDateDisplayValue(val, { isBirthdate = false, allowNumberSerial = true } = {}) {
+    if (val === undefined || val === null) return null;
+
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const makeResult = (y, m, d) => {
+        if (y < 1900 || y > 2150 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+        const dt = new Date(y, m - 1, d);
+        if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+        return `${pad2(d)}/${pad2(m)}/${y}`;
+    };
+    const expandYear = (y) => {
+        if (y >= 100) return y;
+        if (isBirthdate) {
+            const curYY = new Date().getFullYear() % 100;
+            return y > curYY ? 1900 + y : 2000 + y;
+        }
+        return 2000 + y;
+    };
+
+    if (val instanceof Date && !isNaN(val.getTime())) {
+        return makeResult(val.getFullYear(), val.getMonth() + 1, val.getDate());
+    }
+
+    if (typeof val === 'number') {
+        if (allowNumberSerial && Number.isFinite(val) && val >= 1000 && val < 90000) {
+            const utcDays = Math.floor(val + 1e-7 - 25569);
+            const dt = new Date(utcDays * 86400 * 1000);
+            return makeResult(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+        }
+        return null;
+    }
+
+    const str = String(val).trim();
+    if (!str || str === '-' || str === '.' || str === '0' || /^0+[\/\-]0+[\/\-]0+$/.test(str)) {
+        return null;
+    }
+
+    if (/^\d{5}(?:\.\d+)?$/.test(str)) {
+        const numVal = Number(str);
+        if (allowNumberSerial && numVal >= 10000 && numVal < 90000) {
+            return formatDateDisplayValue(numVal, { isBirthdate, allowNumberSerial: true });
+        }
+    }
+
+    if (/^\d{8}$/.test(str)) {
+        const y = parseInt(str.slice(0, 4), 10);
+        const m = parseInt(str.slice(4, 6), 10);
+        const d = parseInt(str.slice(6, 8), 10);
+        const res = makeResult(y, m, d);
+        if (res) return res;
+    }
+
+    const isoMatch = str.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[T\s].*)?$/);
+    if (isoMatch) {
+        return makeResult(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10), parseInt(isoMatch[3], 10));
+    }
+
+    const dmyMatch = str.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})(?:\s.*)?$/);
+    if (dmyMatch) {
+        const p1 = parseInt(dmyMatch[1], 10);
+        const p2 = parseInt(dmyMatch[2], 10);
+        const y = expandYear(parseInt(dmyMatch[3], 10));
+        if (p2 > 12 && p1 <= 12) return makeResult(y, p1, p2);
+        return makeResult(y, p2, p1);
+    }
+
+    const monthMap = {
+        jan: 1, januari: 1, january: 1,
+        feb: 2, februari: 2, february: 2,
+        mar: 3, maret: 3, march: 3,
+        apr: 4, april: 4,
+        mei: 5, may: 5,
+        jun: 6, juni: 6, june: 6,
+        jul: 7, juli: 7, july: 7,
+        agu: 8, ags: 8, agustus: 8, aug: 8, august: 8,
+        sep: 9, sept: 9, september: 9,
+        okt: 10, oktober: 10, oct: 10, october: 10,
+        nov: 11, november: 11,
+        des: 12, desember: 12, dec: 12, december: 12
+    };
+
+    const textDMY = str.match(/^(\d{1,2})[-\s\/.,]+([a-zA-Z]+)[-\s\/.,]+(\d{2,4})(?:\s.*)?$/);
+    if (textDMY) {
+        const m = monthMap[textDMY[2].toLowerCase()];
+        if (m) return makeResult(expandYear(parseInt(textDMY[3], 10)), m, parseInt(textDMY[1], 10));
+    }
+
+    const textMDY = str.match(/^([a-zA-Z]+)[-\s\/.,]+(\d{1,2})[-\s\/.,]+(\d{2,4})(?:\s.*)?$/);
+    if (textMDY) {
+        const m = monthMap[textMDY[1].toLowerCase()];
+        if (m) return makeResult(expandYear(parseInt(textMDY[3], 10)), m, parseInt(textMDY[2], 10));
+    }
+
+    const textYMD = str.match(/^(\d{4})[-\s\/.,]+([a-zA-Z]+)[-\s\/.,]+(\d{1,2})(?:\s.*)?$/);
+    if (textYMD) {
+        const m = monthMap[textYMD[2].toLowerCase()];
+        if (m) return makeResult(parseInt(textYMD[1], 10), m, parseInt(textYMD[3], 10));
+    }
+
+    return null;
+}
+
+function isLikelyDateValue(val) {
+    if (val instanceof Date) return !isNaN(val.getTime());
+    if (typeof val !== 'string') return false;
+    const str = val.trim();
+    if (!str || str === '-' || str === '.' || str === '0') return false;
+    if (/rp\.?|idr/i.test(str)) return false;
+    if (/^\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s].*)?$/.test(str)) return Boolean(formatDateDisplayValue(str));
+    if (/^\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}(?:\s.*)?$/.test(str)) return Boolean(formatDateDisplayValue(str));
+    if (/[a-zA-Z]{3,}/.test(str)) return Boolean(formatDateDisplayValue(str));
+    if (/^\d{8}$/.test(str)) return Boolean(formatDateDisplayValue(str));
+    return false;
+}
+
+function classifyFieldFormat(rawKey, value, { isExcelDateCellFlag = false } = {}) {
+    const nk = normalizeKeyForMatch(rawKey);
+    if (/\b(ratio|pct|persen|percent|type|tipe|code|kode|count|qty|hari|days?)\b/.test(nk)) {
+        return 'none';
+    }
+
+    if (/^(birth\s*date|birthdate|dob|date\s*of\s*birth|tgl\s*lahir|tanggal\s*lahir|birthday|bdate|born\s*date)$/.test(nk) ||
+        /\b(birth\s*date|birthdate|dob|date\s*of\s*birth|tgl\s*lahir|tanggal\s*lahir)\b/.test(nk)) {
+        return 'birthdate';
+    }
+    if (nk === 'ttl' && isLikelyDateValue(value)) {
+        return 'birthdate';
+    }
+    if (/^(expired\s*date|expire\s*date|expiry\s*date|exp\s*date|expired|expiry|valid\s*thru|masa\s*berlaku|tgl\s*expired?|tanggal\s*expired?|tgl\s*exp|tanggal\s*exp)$/.test(nk) ||
+        /\b(expired?\s*date|expiry\s*date|exp\s*date|tgl\s*expired?|tanggal\s*expired?|valid\s*thru|masa\s*berlaku)\b/.test(nk)) {
+        return 'date';
+    }
+    if (/^(ass?ig?n?(?:ment|met)?\s*(?:date|tgl|tanggal|dt)|assign(?:ed)?\s*(?:date|tgl|tanggal|dt)|tgl\s*(?:ass?ig?n?(?:ment|met)?|penugasan)|tanggal\s*(?:ass?ig?n?(?:ment|met)?|penugasan))$/.test(nk) ||
+        /\b(ass?ig?n?(?:ment|met)?\s*date|assign(?:ed)?\s*date|tgl\s*penugasan|tanggal\s*penugasan)\b/.test(nk)) {
+        return 'date';
+    }
+    if (/^(activation\s*date|active\s*date|act\s*date|activation|aktifasi|aktivasi|tgl\s*akti[fv]asi|tanggal\s*akti[fv]asi|open\s*date)$/.test(nk) ||
+        /\b(activation\s*date|active\s*date|act\s*date|tgl\s*akti[fv]asi|tanggal\s*akti[fv]asi)\b/.test(nk)) {
+        return 'date';
+    }
+    if (/^(last\s*pay(?:ment)?\s*(?:date|tgl|tanggal|dt)|lpd|tgl\s*last\s*pay(?:ment)?|tanggal\s*last\s*pay(?:ment)?|tgl\s*bayar\s*terakhir|tanggal\s*bayar\s*terakhir)$/.test(nk) ||
+        /\b(last\s*pay(?:ment)?\s*date|tgl\s*bayar\s*terakhir|tanggal\s*bayar\s*terakhir)\b/.test(nk)) {
+        return 'date';
+    }
+    if (/^(?:last\s*)?(?:transaction|transaksi|trx|trans)\s*(?:akhir|terakhir)?\s*(?:date|tgl|tanggal|dt)$/.test(nk) ||
+        /^(transaksi\s*akhir|last\s*transaction|tgl\s*(?:transaction|transaksi|trx|trans)(?:\s*akhir|\s*terakhir)?|tanggal\s*(?:transaction|transaksi|trx|trans)(?:\s*akhir|\s*terakhir)?)$/.test(nk)) {
+        return 'date';
+    }
+    if (/^(start|end)$/.test(nk)) {
+        return 'date';
+    }
+    if (/\b(date|tgl|tanggal)\b/.test(nk) && !/\b(amount|amt|nominal|rp|value|nilai)\b/.test(nk)) {
+        if (/(birth|lahir|exp|assign|asig|penugasan|activ|aktif|last\s*pay|trans|trx)/.test(nk)) {
+            return /(birth|lahir)/.test(nk) ? 'birthdate' : 'date';
+        }
+    }
+
+    if (/^(last\s*pay(?:ment)?|pembayaran\s*terakhir|bayar\s*terakhir)$/.test(nk)) {
+        if (isExcelDateCellFlag || isLikelyDateValue(value)) return 'date';
+        return 'money';
+    }
+
+    if (/\b(outstanding|os\s*(?:amount|amt|balance|rp|total)|curr(?:ent)?\s*os|total\s*os|baki\s*debet|sisa\s*tagihan|sisa\s*pokok)\b/.test(nk) || nk === 'os') {
+        if (!/\b(date|tgl|tanggal|dt)\b/.test(nk)) return 'money';
+    }
+    if (/^(last\s*pay(?:ment)?\s*(?:amount|amt|nominal|rp|value|nilai)|lpa|nominal\s*last\s*pay(?:ment)?|nominal\s*bayar\s*terakhir|jumlah\s*bayar\s*terakhir)$/.test(nk) ||
+        /\blast\s*pay(?:ment)?\s*(?:amount|amt|nominal|rp|value|nilai)\b/.test(nk)) {
+        return 'money';
+    }
+    if (/^(principal|limit|sum\s*pay|total\s*terutang|terutang|tagihan|amount|installment|transaction\s*amount|trx\s*amount)$/.test(nk) ||
+        /\b(terutang|tagihan|principal|installment)\b/.test(nk)) {
+        if (!/\b(date|tgl|tanggal|dt)\b/.test(nk)) return 'money';
+    }
+
+    return 'none';
+}
+
+function getOutstandingAmountFromObj(contactInfo) {
+    if (!contactInfo || typeof contactInfo !== 'object') return null;
+    const entries = Object.entries(contactInfo);
+    const hasNum = (v) => v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim() !== '-' && parseNominalNumber(v) !== null;
+
+    const exactPriority = [
+        'outstanding amount', 'outstanding amt', 'outstanding balance', 'outstanding',
+        'total outstanding', 'current os', 'curr os', 'os amount', 'os amt', 'os balance',
+        'os', 'baki debet', 'sisa tagihan', 'sisa pokok'
+    ];
+    for (const target of exactPriority) {
+        const hit = entries.find(([k, v]) => normalizeKeyForMatch(k) === target && hasNum(v));
+        if (hit) return parseNominalNumber(hit[1]);
+    }
+    const partialOS = entries.find(([k, v]) => {
+        const nk = normalizeKeyForMatch(k);
+        return nk.includes('outstanding') && !/\b(date|tgl|tanggal|dt|ratio|pct|persen)\b/.test(nk) && hasNum(v);
+    });
+    if (partialOS) return parseNominalNumber(partialOS[1]);
+
+    return null;
+}
+
+function extractDualIdentifiers(rawData, fallbackNik, isValidFn) {
+    const data = rawData || {};
+    const keys = Object.keys(data);
+
+    const userExact = [
+        'user id/no kartu', 'user id / no kartu', 'user id/ no kartu', 'userid/no kartu',
+        'no nasabah/ no kartu', 'no nasabah/no kartu', 'no kartu', 'no. kartu', 'no_kartu',
+        'card no', 'card number', 'user id', 'user_id', 'userid',
+        'no nasabah', 'no_nasabah', 'no akun', 'no_akun', 'account no', 'nik'
+    ];
+    let userKey = null;
+    for (const target of userExact) {
+        const hit = keys.find(k => k.trim().toLowerCase() === target && isValidFn(data[k]));
+        if (hit) { userKey = hit; break; }
+    }
+    if (!userKey) {
+        userKey = keys.find(k => {
+            const lk = k.trim().toLowerCase();
+            return (lk.includes('user id') || lk.includes('userid') || lk.includes('no kartu') || lk.includes('card no') || lk.includes('card number') || lk.includes('no nasabah') || lk.includes('no akun') || lk.includes('nik')) &&
+                   !lk.includes('debitur') && !lk.includes('debtor') && !lk.includes('kantor') && !lk.includes('ec') && !lk.includes('ibu') && lk !== 'va' &&
+                   isValidFn(data[k]);
+        }) || null;
+    }
+
+    const debiturExact = [
+        'debitur id', 'debitur_id', 'debiturid', 'debtor id', 'debtor_id', 'debtorid',
+        'id debitur', 'id_debitur', 'no debitur', 'no. debitur', 'no_debitur',
+        'debtor', 'customer id', 'cust id', 'cif', 'id nasabah'
+    ];
+    let debiturKey = null;
+    for (const target of debiturExact) {
+        const hit = keys.find(k => k.trim().toLowerCase() === target && k !== userKey && isValidFn(data[k]));
+        if (hit) { debiturKey = hit; break; }
+    }
+    if (!debiturKey) {
+        debiturKey = keys.find(k => {
+            if (k === userKey) return false;
+            const lk = k.trim().toLowerCase();
+            return (lk.includes('debitur id') || lk.includes('debtor id') || lk.includes('id debitur') || lk.includes('no debitur') || lk.includes('debtor') || lk.includes('customer id') || lk.includes('cust id') || lk === 'cif') &&
+                   !lk.includes('nama') && !lk.includes('name') && !lk.includes('alamat') && !lk.includes('kantor') && !lk.includes('ec') &&
+                   isValidFn(data[k]);
+        }) || null;
+    }
+
+    let userIdCard = (userKey && isValidFn(data[userKey])) ? String(data[userKey]).trim() : '-';
+    const debiturId = (debiturKey && isValidFn(data[debiturKey])) ? String(data[debiturKey]).trim() : '-';
+
+    if (userIdCard === '-' && isValidFn(fallbackNik)) {
+        const fb = String(fallbackNik).trim();
+        if (fb !== debiturId) userIdCard = fb;
+    }
+
+    return { userIdCard, debiturId, userKey, debiturKey };
+}
+
+function isExcelDateCell(cell) {
+    if (!cell) return false;
+    if (cell.t === 'd') return true;
+    if (cell.t === 'n' && cell.z) {
+        const z = String(cell.z).replace(/\[[^\]]*\]/g, '').replace(/"[^"]*"/g, '').replace(/\\./g, '').trim();
+        if (z && z !== 'General' && z !== '@' && !/^[#0,.\s%+()-]+$/.test(z)) {
+            try {
+                if (window.XLSX && window.XLSX.SSF && typeof window.XLSX.SSF.is_date === 'function' && window.XLSX.SSF.is_date(cell.z)) {
+                    return true;
+                }
+            } catch (_) {}
+            if (/[dmy]/i.test(z)) return true;
+        }
+    }
+    if (cell.w && typeof cell.w === 'string') {
+        const w = cell.w.trim();
+        if ((/^\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}(?:\s.*)?$/.test(w) ||
+             /^\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s].*)?$/.test(w) ||
+             /^\d{1,2}[-\s\/.,]+(?:jan|feb|mar|apr|mei|may|jun|jul|agu|ags|aug|sep|sept|okt|oct|nov|des|dec)[a-z]*[-\s\/.,]+\d{2,4}(?:\s.*)?$/i.test(w)) &&
+            Boolean(formatDateDisplayValue(w, { allowNumberSerial: false }))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function readSheetRowsWithDateMeta(sheet) {
+    if (!sheet || !sheet['!ref']) return { rows: [], dateMeta: [] };
+    const range = XLSX.utils.decode_range(sheet['!ref']);
+    const headerNames = [];
+    const seenCounts = new Map();
+
+    for (let c = range.s.c; c <= range.e.c; c++) {
+        const hCell = sheet[XLSX.utils.encode_cell({ r: range.s.r, c })];
+        let baseName = (hCell && hCell.v !== undefined && hCell.v !== null && String(hCell.v).trim() !== '')
+            ? String(hCell.v).trim()
+            : '__EMPTY';
+        if (seenCounts.has(baseName)) {
+            const count = seenCounts.get(baseName) + 1;
+            seenCounts.set(baseName, count);
+            headerNames.push(`${baseName}_${count}`);
+        } else {
+            seenCounts.set(baseName, 0);
+            headerNames.push(baseName);
+        }
+    }
+
+    const rows = [];
+    const dateMeta = [];
+
+    for (let r = range.s.r + 1; r <= range.e.r; r++) {
+        const rowObj = {};
+        const dateKeys = new Set();
+        let hasAnyContent = false;
+
+        for (let c = range.s.c; c <= range.e.c; c++) {
+            const key = headerNames[c - range.s.c];
+            const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+            let val = '';
+            if (cell && cell.t !== 'e' && cell.v !== undefined && cell.v !== null) {
+                val = cell.v;
+            }
+            if (String(val).trim() !== '') {
+                hasAnyContent = true;
+            }
+            if (cell && isExcelDateCell(cell)) {
+                dateKeys.add(key.trim());
+            }
+            rowObj[key] = val;
+        }
+
+        if (hasAnyContent) {
+            rows.push(rowObj);
+            dateMeta.push(dateKeys);
+        }
+    }
+
+    return { rows, dateMeta };
+}
+
+function escapeHtmlText(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function extractDebiturIdentity(rawData) {
     const keys = Object.keys(rawData || {});
     
@@ -240,23 +665,19 @@ function extractDebiturIdentity(rawData) {
         });
     }
 
-    const idPriority = ['no nasabah/ no kartu', 'no nasabah', 'no kartu', 'no debitur', 'no akun', 'nik', 'debtor', 'user id'];
-    let idKey = null;
-    for (const target of idPriority) {
-        idKey = keys.find(k => k.trim().toLowerCase() === target);
-        if (idKey && isValidCell(rawData[idKey])) break;
-    }
-    if (!idKey || !isValidCell(rawData[idKey])) {
-        idKey = keys.find(k => {
-            const lk = k.trim().toLowerCase();
-            return lk.includes('no nasabah') || lk.includes('no kartu') || lk.includes('no debitur') || lk.includes('no akun') || lk.includes('nik') || lk.includes('id') || lk.includes('ktp');
-        });
-    }
-
+    const dual = extractDualIdentifiers(rawData, null, isValidCell);
+    const idKey = dual.userKey || dual.debiturKey || null;
     const nameVal = (nameKey && isValidCell(rawData[nameKey])) ? String(rawData[nameKey]).trim() : 'Tanpa Nama';
-    const nikVal = (idKey && isValidCell(rawData[idKey])) ? String(rawData[idKey]).trim() : '-';
+    const nikVal = dual.userIdCard !== '-' ? dual.userIdCard : dual.debiturId;
 
-    return { name: nameVal, nik: nikVal, nameKey, idKey };
+    return {
+        name: nameVal,
+        nik: nikVal,
+        userIdCard: dual.userIdCard,
+        debiturId: dual.debiturId,
+        nameKey,
+        idKey
+    };
 }
 
 function extractTemplateLocation(rawData) {
@@ -394,9 +815,12 @@ async function fetchAllData() {
             if (identity.nameKey) delete contactInfo[identity.nameKey];
             
             return {
-                ...e, 
+                ...e,
                 name: identity.name,
                 nik: identity.nik,
+                user_id_card: identity.userIdCard,
+                debitur_id_label: identity.debiturId,
+                outstanding_amount: getOutstandingAmountFromObj(rawData),
                 contact_info: contactInfo,
                 sumber_tabel: 'excel_debitur'
             };
@@ -578,7 +1002,7 @@ function renderAntreanTab() {
            <div class="flex-1">
               <span class="text-[9px] font-black text-orange-600 uppercase tracking-wider bg-orange-50 px-2 py-0.5 rounded-md mb-1 inline-block">🏢 ${d.client}</span>
               <h3 class="font-black text-slate-800 text-[13px] uppercase">${d.name}</h3>
-              <p class="text-[10px] text-slate-500 font-bold mt-0.5">No. Kartu/Debitur: ${d.nik} | Kec. ${d.kecamatan || '-'}</p>
+              <p class="text-[10px] text-slate-500 font-bold mt-0.5">User ID/Kartu: ${escapeHtmlText(d.user_id_card || d.nik)} | Debitur ID: ${escapeHtmlText(d.debitur_id_label || '-')} | Kec. ${escapeHtmlText(d.kecamatan || '-')}${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? ' | OS: ' + formatRupiahDisplay(d.outstanding_amount) : ''}</p>
            </div>
            <span class="text-[9px] bg-slate-100 text-slate-500 font-bold px-3 py-1.5 rounded-lg border border-slate-200">Menunggu Kolektor</span>
         </div>
@@ -724,9 +1148,10 @@ function renderAssignList() {
         <div class="flex-1 overflow-hidden">
           <div class="flex items-center gap-2 mb-1">
             <span class="text-[9px] font-black text-orange-600 uppercase tracking-wider bg-orange-50 px-2 py-0.5 rounded-md">🏢 ${d.client}</span>
-            <span class="text-slate-400 text-[9px] font-bold truncate">No: ${d.nik}</span>
+            <span class="text-slate-500 text-[9px] font-bold truncate">Kartu: ${escapeHtmlText(d.user_id_card || d.nik)}${d.debitur_id_label && d.debitur_id_label !== '-' ? ' | ID: ' + escapeHtmlText(d.debitur_id_label) : ''}</span>
           </div>
-          <h3 class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight truncate">${d.name}</h3>
+          <h3 class="font-black text-[#0B1B3D] text-[13px] uppercase leading-tight truncate">${escapeHtmlText(d.name)}</h3>
+          ${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? `<p class="text-[10px] text-red-600 font-black mt-0.5">OS: ${formatRupiahDisplay(d.outstanding_amount)}</p>` : ''}
           <p class="text-[10px] text-slate-500 font-medium mt-1 truncate">📍 ${fullAlamat || '-'}</p>
         </div>
       </label>
@@ -890,7 +1315,7 @@ window.runMasterFilter = function() {
     
     masterFilteredData = globalDebitur.filter(d => {
         const matchClient = (client === 'ALL' || d.client === client);
-        const matchSearch = !search || (d.name.toLowerCase().includes(search) || String(d.nik).toLowerCase().includes(search));
+        const matchSearch = !search || (d.name.toLowerCase().includes(search) || String(d.nik).toLowerCase().includes(search) || String(d.user_id_card || '').toLowerCase().includes(search) || String(d.debitur_id_label || '').toLowerCase().includes(search));
         return matchClient && matchSearch;
     });
     
@@ -945,7 +1370,7 @@ function renderMasterTab() {
         : `<span class="text-[9px] bg-slate-100 text-slate-500 font-bold px-2 py-0.5 rounded border border-slate-200">Nganggur</span>`;
 
     const contactInfo = d.debitur || d.contact_info || {};
-    const jsonEncoded = encodeURIComponent(JSON.stringify(contactInfo));
+    const jsonEncoded = encodeURIComponent(JSON.stringify(contactInfo)).replace(/'/g, '%27');
 
     return `
       <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-start gap-4 hover:border-red-300 transition-colors">
@@ -959,7 +1384,7 @@ function renderMasterTab() {
              <span>${d.name}</span>
              <span class="bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded text-[9px] shrink-0 border border-blue-100 shadow-sm font-bold">🔍 Cek Data JSON</span>
           </h3>
-          <p class="text-[10px] text-slate-400 font-bold">No. Kartu/Debitur: <span class="text-slate-600">${d.nik}</span> | Masuk: ${d.tanggal_upload}</p>
+          <p class="text-[10px] text-slate-400 font-bold">User ID/No. Kartu: <span class="text-slate-700">${escapeHtmlText(d.user_id_card || d.nik)}</span> | Debitur ID: <span class="text-slate-700">${escapeHtmlText(d.debitur_id_label || '-')}</span>${d.outstanding_amount !== null && d.outstanding_amount !== undefined ? ` | OS: <span class="text-red-600">${formatRupiahDisplay(d.outstanding_amount)}</span>` : ''} | Masuk: ${d.tanggal_upload}</p>
         </div>
       </div>
     `;
@@ -973,13 +1398,39 @@ window.openMasterDetail = function(jsonStrEncoded) {
     const infoData = JSON.parse(decodeURIComponent(jsonStrEncoded));
     const container = document.getElementById('master-detail-content');
     container.innerHTML = '';
-    
+
     for (const [key, value] of Object.entries(infoData)) {
-        const cleanKey = key.replace(/_/g, ' ').toUpperCase();
+        const lowerKey = key.trim().toLowerCase();
+        const isDupLastPay = /[._]\d+$/.test(key.trim()) && /^(last\s*pay(?:ment)?)$/.test(normalizeKeyForMatch(key));
+        const fieldType = classifyFieldFormat(key, value);
+
+        let cleanKey = key.replace(/_/g, ' ').toUpperCase();
+        if (isDupLastPay) {
+            cleanKey = normalizeKeyForMatch(key).toUpperCase() + (fieldType === 'date' ? ' (TGL)' : ' (RP)');
+        }
+
+        let cleanValue = (value !== undefined && value !== null && String(value).trim() !== '') ? String(value).trim() : '-';
+
+        if (/^(bln\s*wo|wo)$/i.test(lowerKey) && cleanValue !== '-') {
+            cleanValue = formatWO3Digit(cleanValue);
+        } else if (fieldType === 'date' || fieldType === 'birthdate') {
+            if (cleanValue === '-' || cleanValue === '0') {
+                cleanValue = '-';
+            } else {
+                const fDate = formatDateDisplayValue(value, { isBirthdate: fieldType === 'birthdate' });
+                if (fDate) cleanValue = fDate;
+            }
+        } else if (fieldType === 'money') {
+            if (cleanValue !== '-') {
+                const fRp = formatRupiahDisplay(value);
+                if (fRp !== '-') cleanValue = fRp;
+            }
+        }
+
         container.innerHTML += `
             <div class="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                <span class="text-[9px] font-black text-slate-400 block uppercase mb-1 tracking-widest">${cleanKey}</span>
-                <span class="text-xs font-bold text-slate-800 block break-words">${value || '-'}</span>
+                <span class="text-[9px] font-black text-slate-400 block uppercase mb-1 tracking-widest">${escapeHtmlText(cleanKey)}</span>
+                <span class="text-xs font-bold text-slate-800 block break-words">${escapeHtmlText(cleanValue)}</span>
             </div>
         `;
     }
@@ -1171,6 +1622,7 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
         }
 
                 let extractedRows = [];
+        let selectedDateMeta = [];
         let selectedSheetInfo = '';
         let otherNonEmptySheets = [];
 
@@ -1182,13 +1634,14 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' });
 
             const sheetSummaries = workbook.SheetNames.map(sName => {
-                const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sName], { defval: '' });
-                return { name: sName, rows, count: rows.length };
+                const parsed = readSheetRowsWithDateMeta(workbook.Sheets[sName]);
+                return { name: sName, rows: parsed.rows, dateMeta: parsed.dateMeta, count: parsed.rows.length };
             });
 
             const firstNonEmpty = sheetSummaries.find(s => s.count > 0);
             if (firstNonEmpty) {
                 extractedRows = firstNonEmpty.rows;
+                selectedDateMeta = firstNonEmpty.dateMeta;
                 selectedSheetInfo = `${firstNonEmpty.name} (${firstNonEmpty.count} baris)`;
                 otherNonEmptySheets = sheetSummaries
                     .filter(s => s.name !== firstNonEmpty.name && s.count > 0)
@@ -1222,6 +1675,25 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             for (const k of Object.keys(cleanRow)) {
                 if (/^(bln\s*wo|wo)$/i.test(k.trim()) && isValidCell(cleanRow[k])) {
                     cleanRow[k] = formatWO3Digit(cleanRow[k]);
+                }
+            }
+
+            const rowDateMeta = (selectedDateMeta && selectedDateMeta[idx]) || new Set();
+            for (const k of Object.keys(cleanRow)) {
+                const lk = k.trim().toLowerCase();
+                if (lk === 'start' || lk === 'end' || /^(bln\s*wo|wo)$/i.test(lk)) continue;
+                const val = cleanRow[k];
+                const fieldType = classifyFieldFormat(k, val, { isExcelDateCellFlag: rowDateMeta.has(k) });
+                if (fieldType === 'date' || fieldType === 'birthdate') {
+                    if (isValidCell(val)) {
+                        const fmtDate = formatDateDisplayValue(val, { isBirthdate: fieldType === 'birthdate' });
+                        if (fmtDate) cleanRow[k] = fmtDate;
+                    }
+                } else if (fieldType === 'money') {
+                    if (val !== undefined && val !== null && String(val).trim() !== '' && String(val).trim() !== '-') {
+                        const parsedNum = parseNominalNumber(val);
+                        if (parsedNum !== null) cleanRow[k] = parsedNum;
+                    }
                 }
             }
 
