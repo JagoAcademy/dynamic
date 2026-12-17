@@ -343,22 +343,26 @@ async function fetchAllRows(tableName) {
     let allData = [];
     let from = 0;
     const step = 1000;
-    let hasMore = true;
+    let totalCount = null;
 
-    while (hasMore) {
-        const { data, error } = await supabase
+    while (true) {
+        const selectOpts = totalCount === null ? { count: 'exact' } : {};
+        const { data, error, count } = await supabase
             .from(tableName)
-            .select('*')
+            .select('*', selectOpts)
+            .order('id', { ascending: true })
             .range(from, from + step - 1);
-            
+
         if (error) throw error;
-        
+        if (totalCount === null && typeof count === 'number') totalCount = count;
+
         if (data && data.length > 0) {
             allData = allData.concat(data);
-            from += step;
-            if (data.length < step) hasMore = false; 
+            from += data.length;
+            if (totalCount !== null && allData.length >= totalCount) break;
+            if (totalCount === null && data.length < step) break;
         } else {
-            hasMore = false;
+            break;
         }
     }
     return allData;
@@ -1166,29 +1170,40 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             globalCollectors = freshCols || [];
         }
 
-        let extractedRows = []; 
-        if (isPDF) { 
-            extractedRows = await parsePDFToJSON(file); 
-        } else { 
-            const arrayBuffer = await file.arrayBuffer(); 
-            const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' }); 
-            
-            let targetSheetName = workbook.SheetNames[0];
-            extractedRows = XLSX.utils.sheet_to_json(workbook.Sheets[targetSheetName], { defval: '' });
-            if (extractedRows.length === 0 && workbook.SheetNames.length > 1) {
-                for (const sName of workbook.SheetNames) {
-                    const tempRows = XLSX.utils.sheet_to_json(workbook.Sheets[sName], { defval: '' });
-                    if (tempRows.length > 0) {
-                        extractedRows = tempRows;
-                        break;
-                    }
-                }
+                let extractedRows = [];
+        let selectedSheetInfo = '';
+        let otherNonEmptySheets = [];
+
+        if (isPDF) {
+            extractedRows = await parsePDFToJSON(file);
+            selectedSheetInfo = 'PDF';
+        } else {
+            const arrayBuffer = await file.arrayBuffer();
+            const workbook = XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' });
+
+            const sheetSummaries = workbook.SheetNames.map(sName => {
+                const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sName], { defval: '' });
+                return { name: sName, rows, count: rows.length };
+            });
+
+            const firstNonEmpty = sheetSummaries.find(s => s.count > 0);
+            if (firstNonEmpty) {
+                extractedRows = firstNonEmpty.rows;
+                selectedSheetInfo = `${firstNonEmpty.name} (${firstNonEmpty.count} baris)`;
+                otherNonEmptySheets = sheetSummaries
+                    .filter(s => s.name !== firstNonEmpty.name && s.count > 0)
+                    .map(s => `${s.name} (${s.count} baris)`);
             }
         }
-        
+
         if (!extractedRows || extractedRows.length === 0) throw new Error("File kosong atau format rusak.");
-        
-        const validPayload = [];
+
+        let skippedEmpty = 0;
+        const skippedSamples = [];
+        const unassignedPayload = [];
+        const assignedByCollector = new Map();
+        const unmatchedFC = new Set();
+
         for (let idx = 0; idx < extractedRows.length; idx++) {
             const rawRow = extractedRows[idx];
             const cleanRow = {};
@@ -1198,7 +1213,11 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             }
 
             const identity = extractDebiturIdentity(cleanRow);
-            if (identity.name === 'Tanpa Nama' && identity.nik === '-') continue;
+            if (identity.name === 'Tanpa Nama' && identity.nik === '-') {
+                skippedEmpty++;
+                if (skippedSamples.length < 5) skippedSamples.push(idx + 2);
+                continue;
+            }
 
             for (const k of Object.keys(cleanRow)) {
                 if (/^(bln\s*wo|wo)$/i.test(k.trim()) && isValidCell(cleanRow[k])) {
@@ -1230,7 +1249,7 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
             }
 
             const locInfo = extractTemplateLocation(cleanRow);
-            validPayload.push({
+            const rowRecord = {
                 tanggal_upload: isoUploadDate,
                 client: clientName,
                 alamat_lengkap: locInfo.alamat_lengkap,
@@ -1241,69 +1260,113 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
                 provinsi: locInfo.provinsi,
                 debitur: cleanRow,
                 status: 'Pending'
-            });
-        }
+            };
 
-        if (validPayload.length === 0) throw new Error("Tidak ditemukan baris data nasabah yang valid di dalam file.");
-        submitBtn.innerText = `Menyimpan ${validPayload.length} Baris...`;
-        
-        const chunkSize = 500;
-        let insertedRecords = [];
-        for (let i = 0; i < validPayload.length; i += chunkSize) {
-            const chunk = validPayload.slice(i, i + chunkSize);
-            const { data: insertedChunk, error } = await supabase
-                .from('excel_debitur')
-                .insert(chunk)
-                .select('id, debitur');
-            if (error) throw error;
-            if (insertedChunk) insertedRecords = insertedRecords.concat(insertedChunk);
-        }
-
-        const autoAssignments = [];
-        const unmatchedFC = new Set();
-
-        for (const rec of insertedRecords) {
-            const debJson = rec.debitur || {};
-            const fcKey = Object.keys(debJson).find(k => /^(fc|field\s*collector)$/i.test(k.trim()));
-            const fcVal = fcKey ? debJson[fcKey] : null;
-
+            const fcKey = Object.keys(cleanRow).find(k => /^(fc|field\s*collector)$/i.test(k.trim()));
+            const fcVal = fcKey ? cleanRow[fcKey] : null;
             if (isValidCell(fcVal)) {
                 const matchedCol = matchCollectorByFC(fcVal);
                 if (matchedCol) {
-                    autoAssignments.push({
-                        collector_id: matchedCol.id,
-                        debitur_id: rec.id,
-                        sumber_tabel: 'excel_debitur',
-                        status: 'Ditugaskan'
-                    });
+                    if (!assignedByCollector.has(matchedCol.id)) {
+                        assignedByCollector.set(matchedCol.id, []);
+                    }
+                    assignedByCollector.get(matchedCol.id).push(rowRecord);
                 } else {
                     unmatchedFC.add(String(fcVal).trim());
+                    unassignedPayload.push(rowRecord);
+                }
+            } else {
+                unassignedPayload.push(rowRecord);
+            }
+        }
+
+        let totalValid = unassignedPayload.length;
+        for (const list of assignedByCollector.values()) totalValid += list.length;
+
+        if (totalValid === 0) {
+            throw new Error(`Tidak ditemukan baris data nasabah yang valid (${extractedRows.length} baris dibaca, semua dilewati karena Nama & NIK/ID kosong).`);
+        }
+
+        const chunkSize = 200;
+        let insertedCount = 0;
+        let autoAssignCount = 0;
+
+        const runWithRetry = async (fn, label) => {
+            let lastErr = null;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    return await fn();
+                } catch (err) {
+                    lastErr = err;
+                    if (attempt < 3) {
+                        submitBtn.innerText = `Ulangi ${label} (${attempt}/2)...`;
+                        await new Promise(r => setTimeout(r, 800 * attempt));
+                    }
+                }
+            }
+            throw new Error(`${label} gagal: ${lastErr.message}. (Sudah tersimpan ${insertedCount} dari ${totalValid} baris — jangan langsung upload ulang file yang sama agar tidak dobel.)`);
+        };
+
+        for (let i = 0; i < unassignedPayload.length; i += chunkSize) {
+            const chunk = unassignedPayload.slice(i, i + chunkSize);
+            submitBtn.innerText = `Menyimpan ${insertedCount}/${totalValid} Baris...`;
+            await runWithRetry(async () => {
+                const { error } = await supabase.from('excel_debitur').insert(chunk);
+                if (error) throw error;
+            }, `Batch ${insertedCount + 1}-${insertedCount + chunk.length}`);
+            insertedCount += chunk.length;
+        }
+
+        for (const [collectorId, rows] of assignedByCollector.entries()) {
+            for (let i = 0; i < rows.length; i += chunkSize) {
+                const chunk = rows.slice(i, i + chunkSize);
+                submitBtn.innerText = `Menyimpan & Menugaskan ${insertedCount}/${totalValid}...`;
+                const insertedIds = await runWithRetry(async () => {
+                    const { data, error } = await supabase
+                        .from('excel_debitur')
+                        .insert(chunk)
+                        .select('id');
+                    if (error) throw error;
+                    return data || [];
+                }, `Batch FC ${insertedCount + 1}-${insertedCount + chunk.length}`);
+
+                insertedCount += insertedIds.length;
+                if (insertedIds.length > 0) {
+                    const assignPayload = insertedIds.map(r => ({
+                        collector_id: collectorId,
+                        debitur_id: r.id,
+                        sumber_tabel: 'excel_debitur',
+                        status: 'Ditugaskan'
+                    }));
+                    await runWithRetry(async () => {
+                        const { error: assignErr } = await supabase.from('penugasan_kolektor').insert(assignPayload);
+                        if (assignErr) throw assignErr;
+                    }, `Penugasan ${autoAssignCount + 1}-${autoAssignCount + assignPayload.length}`);
+                    autoAssignCount += assignPayload.length;
                 }
             }
         }
 
-        if (autoAssignments.length > 0) {
-            submitBtn.innerText = `Menugaskan ${autoAssignments.length} Data FC...`;
-            for (let i = 0; i < autoAssignments.length; i += chunkSize) {
-                const assignChunk = autoAssignments.slice(i, i + chunkSize);
-                const { error: assignErr } = await supabase.from('penugasan_kolektor').insert(assignChunk);
-                if (assignErr) throw assignErr;
-            }
+        let msgSuccess = `✅ UPLOAD BERHASIL!\n\n• Sumber: ${selectedSheetInfo}\n• Baris mentah terbaca: ${extractedRows.length}\n• Berhasil masuk DB: ${insertedCount} baris`;
+        if (skippedEmpty > 0) {
+            msgSuccess += `\n• Dilewati (Nama & NIK kosong): ${skippedEmpty} baris (contoh baris Excel: ${skippedSamples.join(', ')})`;
         }
-        
-        let msgSuccess = `✅ UPLOAD BERHASIL!\n\n• ${validPayload.length} data sukses masuk.`;
-        if (autoAssignments.length > 0) {
-            msgSuccess += `\n• 🤖 ${autoAssignments.length} data otomatis ditugaskan sesuai kolom FC.`;
+        if (otherNonEmptySheets.length > 0) {
+            msgSuccess += `\n• ⚠️ Sheet lain belum ikut diimport: ${otherNonEmptySheets.join(', ')}`;
+        }
+        if (autoAssignCount > 0) {
+            msgSuccess += `\n• 🤖 ${autoAssignCount} data otomatis ditugaskan sesuai kolom FC.`;
         }
         if (unmatchedFC.size > 0) {
             msgSuccess += `\n• ⚠️ Nama FC tidak ditemukan di akun kolektor (masuk antrean): ${Array.from(unmatchedFC).join(', ')}`;
         }
 
-        alert(msgSuccess); 
-        closeExcelModal(); 
-        await fetchAllData(); 
-        
-    } catch (err) { 
+        alert(msgSuccess);
+        closeExcelModal();
+        await fetchAllData();
+
+    
+} catch (err) { 
         alert(`❌ ERROR: ${err.message}`); 
     } finally { 
         submitBtn.innerText = "Mulai Proses & Upload Data"; 
