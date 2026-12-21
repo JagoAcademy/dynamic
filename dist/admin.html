@@ -28,7 +28,7 @@
     .modal-enter { animation: slideUp 0.3s ease-out forwards; }
     @keyframes slideUp { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
   </style>
-  <script type="module" crossorigin src="/assets/admin-DPCa9M3m.js"></script>
+  <script type="module" crossorigin src="/assets/admin-DiVBCtAp.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/supabase-D0OOETQO.js">
 </head>
 <body class="flex h-screen overflow-hidden text-slate-800">
@@ -422,7 +422,7 @@
                   <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Sumber / Mode Laporan</label>
                   <select id="exp_mode" onchange="onExportModeChange()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-black text-[#0B1B3D] focus:ring-2 focus:ring-orange-500">
                      <option value="history">📜 Aktivitas / History Kunjungan</option>
-                     <option value="aktif">📋 Snapshot Penugasan Aktif</option>
+                     <option value="aktif" selected>📋 Penugasan Aktif</option>
                      <option value="dailylog">📓 Daily Log Kolektor</option>
                   </select>
                </div>
@@ -460,6 +460,7 @@
                   <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Status Hasil</label>
                   <select id="exp_status" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
                      <option value="ALL">Semua Status</option>
+          <option value="Sudah Dikerjakan">Semua Status (Sudah Dikerjakan)</option>
                      <option value="Ditugaskan">Menunggu Dikerjakan</option>
                      <option value="Janji">Janji Bayar (PTP)</option>
                      <option value="Sebagian">Bayar Sebagian / Cicil</option>
@@ -489,7 +490,7 @@
                </div>
             </div>
 
-            <p id="exp_date_hint" class="text-[10px] font-bold text-slate-400 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2">ℹ️ Mode Aktivitas/History memfilter tanggal berdasarkan waktu kejadian (`created_at`), sehingga riwayat kunjungan lama tetap aman walau data sudah ditarik atau diperpanjang.</p>
+            <p id="exp_date_hint" class="text-[10px] font-bold text-slate-400 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2">ℹ️ Mode Penugasan Aktif memfilter tanggal berdasarkan update/penugasan terakhir. Klik "Semua Tanggal" bila ingin melihat seluruh akun yang saat ini aktif di kolektor.</p>
          </div>
 
          <!-- Kartu Ringkasan -->

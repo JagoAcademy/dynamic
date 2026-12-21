@@ -3293,12 +3293,15 @@ function populateExportDropdowns() {
 
     if (!exportDateInitialized) {
         exportDateInitialized = true;
+        const selMode = document.getElementById('exp_mode');
+        if (selMode) selMode.value = 'aktif';
         setExportDatePreset('month');
+        onExportModeChange();
     }
 }
 
 window.onExportModeChange = function() {
-    const mode = document.getElementById('exp_mode')?.value || 'history';
+    const mode = document.getElementById('exp_mode')?.value || 'aktif';
     document.getElementById('exp_wrap_kategori')?.classList.toggle('hidden', mode === 'dailylog');
     document.getElementById('exp_wrap_status')?.classList.toggle('hidden', mode === 'dailylog');
     document.getElementById('exp_wrap_aksi')?.classList.toggle('hidden', mode !== 'history');
@@ -3309,7 +3312,7 @@ window.onExportModeChange = function() {
         if (mode === 'history') {
             hintEl.innerText = 'ℹ️ Mode Aktivitas / History memfilter tanggal berdasarkan waktu kejadian (created_at), sehingga riwayat kunjungan lama tetap aman walau data sudah ditarik atau diperpanjang.';
         } else if (mode === 'aktif') {
-            hintEl.innerText = 'ℹ️ Mode Snapshot Aktif memfilter tanggal berdasarkan update/penugasan terakhir. Klik "Semua Tanggal" bila ingin melihat seluruh akun yang saat ini aktif di kolektor.';
+            hintEl.innerText = 'ℹ️ Mode Penugasan Aktif memfilter tanggal berdasarkan update/penugasan terakhir. Klik "Semua Tanggal" bila ingin melihat seluruh akun yang saat ini aktif di kolektor.';
         } else {
             hintEl.innerText = 'ℹ️ Mode Daily Log memfilter tanggal berdasarkan tanggal log harian kolektor (manual & otomatis kunjungan).';
         }
@@ -3319,7 +3322,7 @@ window.onExportModeChange = function() {
 
 function getExportFilters() {
     return {
-        mode: document.getElementById('exp_mode')?.value || 'history',
+        mode: document.getElementById('exp_mode')?.value || 'aktif',
         from: document.getElementById('exp_from')?.value || '',
         to: document.getElementById('exp_to')?.value || '',
         client: document.getElementById('exp_client')?.value || 'ALL',
@@ -3430,6 +3433,7 @@ function getExportDataset(filters) {
                 const st = h.status_hasil || '';
                 const split = splitCatatanAndTitipPesan(h.catatan);
                 if (filters.status === 'Ditugaskan' && !isStatusMenunggu(st)) return false;
+                else if (filters.status === 'Sudah Dikerjakan' && isStatusMenunggu(st)) return false;
                 else if (filters.status === 'Janji' && !isStatusPtp(st)) return false;
                 else if (filters.status === 'Sebagian' && !isStatusCicil(st)) return false;
                 else if (filters.status === 'Lunas' && !isStatusLunas(st)) return false;
@@ -3496,6 +3500,7 @@ function getExportDataset(filters) {
                 const st = p.status || 'Ditugaskan';
                 const split = splitCatatanAndTitipPesan(p.catatan_lapangan);
                 if (filters.status === 'Ditugaskan' && !isStatusMenunggu(st)) return false;
+                else if (filters.status === 'Sudah Dikerjakan' && isStatusMenunggu(st)) return false;
                 else if (filters.status === 'Janji' && !isStatusPtp(st)) return false;
                 else if (filters.status === 'Sebagian' && !isStatusCicil(st)) return false;
                 else if (filters.status === 'Lunas' && !isStatusLunas(st)) return false;
@@ -3527,7 +3532,7 @@ function getExportDataset(filters) {
                 osAmount: dbt && dbt.outstanding_amount !== null && dbt.outstanding_amount !== undefined ? dbt.outstanding_amount : null,
                 diskonText: dbt ? formatDiskonShort(dbt) : '',
                 kategori: rowKat,
-                aksi: 'Snapshot Aktif',
+                aksi: 'Penugasan Aktif',
                 status: p.status || 'Ditugaskan',
                 tglJanji: p.tanggal_janji_bayar || '',
                 tenggatBaru: p.tenggat_waktu ? formatDateIndoShort(p.tenggat_waktu) : '',
@@ -3853,10 +3858,10 @@ window.exportLaporanExcel = async function() {
             XLSX.utils.book_append_sheet(wb, wsDl, 'Detail Daily Log');
         } else {
             const kpiNote = filters.mode === 'history'
-                ? 'Catatan: Mode History menghitung setiap aktivitas/laporan yang tercatat (bukan snapshot unik).'
-                : 'Catatan: Mode Snapshot Aktif menghitung status terakhir tiap penugasan yang sedang aktif.';
+                ? 'Catatan: Mode History menghitung setiap aktivitas/laporan yang tercatat.'
+                : 'Catatan: Mode Penugasan Aktif menghitung status terakhir tiap penugasan yang sedang aktif.';
             const kpiAoa = [
-                [`LAPORAN ${filters.mode === 'history' ? 'AKTIVITAS / HISTORY' : 'SNAPSHOT PENUGASAN AKTIF'} — ACS`],
+                [`LAPORAN ${filters.mode === 'history' ? 'AKTIVITAS / HISTORY' : 'PENUGASAN AKTIF'} — ACS`],
                 [subtitle],
                 [`Diekspor: ${exportedAt} | ${kpiNote}`],
                 [],
@@ -3904,7 +3909,7 @@ window.exportLaporanExcel = async function() {
                 { wch: 13 }, { wch: 17 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
                 { wch: 15 }, { wch: 28 }, { wch: 36 }, { wch: 22 }, { wch: 34 }
             ];
-            XLSX.utils.book_append_sheet(wb, wsDetail, filters.mode === 'history' ? 'Detail Aktivitas' : 'Snapshot Aktif');
+            XLSX.utils.book_append_sheet(wb, wsDetail, filters.mode === 'history' ? 'Detail Aktivitas' : 'Penugasan Aktif');
 
             if (filters.includeDlSheet) {
                 const dlAoa = dailyLogsTableReady
@@ -4046,7 +4051,7 @@ window.exportLaporanPDF = async function() {
         const exportedAt = new Date().toLocaleString('id-ID');
         const judulMode = filters.mode === 'history'
             ? 'LAPORAN AKTIVITAS / HISTORY KOLEKTOR'
-            : (filters.mode === 'aktif' ? 'LAPORAN SNAPSHOT PENUGASAN AKTIF' : 'LAPORAN DAILY LOG KOLEKTOR');
+            : (filters.mode === 'aktif' ? 'LAPORAN PENUGASAN AKTIF' : 'LAPORAN DAILY LOG KOLEKTOR');
 
         const reportDiv = document.createElement('div');
         reportDiv.style.width = '1040px';
@@ -4374,6 +4379,6 @@ window.exportDebiturPDF = async function() {
 
 document.querySelector('.nav-item[data-target="export"]')?.addEventListener('click', () => {
     populateExportDropdowns();
-    runExportPreview();
+    onExportModeChange();
 });
 
