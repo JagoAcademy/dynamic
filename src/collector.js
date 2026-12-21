@@ -1132,12 +1132,23 @@ async function loadTaskClientMeta(tasks) {
     const clientMap = new Map();
     for (const [tbl, idSet] of byTable.entries()) {
         const ids = Array.from(idSet);
-        for (let i = 0; i < ids.length; i += 150) {
-            const chunk = ids.slice(i, i + 150);
+        for (let i = 0; i < ids.length; i += 60) {
+            const chunk = ids.slice(i, i + 60);
             const { data, error } = await supabase.from(tbl).select('id, client').in('id', chunk);
-            if (error) { console.warn('Gagal muat daftar client:', error.message); continue; }
+            if (error) {
+                console.warn('Gagal muat daftar client (chunk 60), coba ulang per 20:', error.message);
+                for (let j = 0; j < chunk.length; j += 20) {
+                    const sub = chunk.slice(j, j + 20);
+                    const { data: sData, error: sErr } = await supabase.from(tbl).select('id, client').in('id', sub);
+                    if (sErr) { console.warn('Gagal muat client sub-chunk:', sErr.message); continue; }
+                    for (const r of (sData || [])) {
+                        clientMap.set(`${tbl}:${String(r.id)}`, (r.client || '').trim() || '-');
+                    }
+                }
+                continue;
+            }
             for (const r of (data || [])) {
-                clientMap.set(`${tbl}:${String(r.id)}`, r.client || '-');
+                clientMap.set(`${tbl}:${String(r.id)}`, (r.client || '').trim() || '-');
             }
         }
     }
@@ -1159,7 +1170,7 @@ function populateClientDropdown() {
     const prev = activeClientFilter;
     sel.innerHTML = `<option value="ALL">🏢 Semua Client / Bank (${globalTasks.length})</option>`;
     for (const [cName, cnt] of sorted) {
-        sel.innerHTML += `<option value="${escapeAttr(cName)}">${escapeHtmlText(cName)} (${cnt})</option>`;
+        sel.innerHTML += `<option value="${escapeHtmlText(cName)}">${escapeHtmlText(cName)} (${cnt})</option>`;
     }
     if (prev !== 'ALL' && countMap.has(prev)) sel.value = prev;
     else { activeClientFilter = 'ALL'; sel.value = 'ALL'; }
@@ -1250,6 +1261,7 @@ function getCardBackground(status) {
     if (status.includes('Janji')) return 'bg-orange-50/40 border-orange-200 hover:border-orange-400';
     if (status.includes('Sebagian')) return 'bg-blue-50/40 border-blue-200 hover:border-blue-400';
     if (status.includes('Lunas')) return 'bg-green-50/40 border-green-200 hover:border-green-400';
+    if (status.includes('Titip')) return 'bg-amber-50/50 border-amber-300 hover:border-amber-400';
     return 'bg-red-50/40 border-red-200 hover:border-red-400';
 }
 
@@ -1267,7 +1279,10 @@ function getStatusBadge(status) {
         return `<span class="text-[10px] font-black text-green-600 bg-green-50 px-2 py-0.5 rounded uppercase tracking-widest border border-green-200">✅ LUNAS</span>`;
     }
     
-    return `<span class="text-[10px] font-black text-red-600 bg-red-50 px-2 py-0.5 rounded uppercase tracking-widest border border-red-200">❌ ${status}</span>`;
+    if (status.includes('Titip')) {
+        return `<span class="text-[10px] font-black text-amber-700 bg-amber-50 px-2 py-0.5 rounded uppercase tracking-widest border border-amber-300">✉️ Titip Pesan</span>`;
+    }
+    return `<span class="text-[10px] font-black text-red-600 bg-red-50 px-2 py-0.5 rounded uppercase tracking-widest border border-red-200">❌ ${escapeHtmlText(status)}</span>`;
 }
 
 // ==========================================
@@ -1343,7 +1358,7 @@ window.setKategoriFilter = function(kat) {
 
 function getClientAndKategoriFiltered() {
     return globalTasks.filter(t => {
-        const matchClient = activeClientFilter === 'ALL' || String(t.client_name || '-') === activeClientFilter;
+        const matchClient = activeClientFilter === 'ALL' || String(t.client_name || '-').trim() === activeClientFilter;
         let matchKat = true;
         if (activeKategoriFilter === 'Baru') matchKat = isTaskNewThisMonth(t);
         else if (activeKategoriFilter === 'Perpanjang') matchKat = isTaskPerpanjang(t);
@@ -1395,6 +1410,7 @@ window.filterLocalTasks = function() {
                 const hay = (t.search_name || '');
                 return hay.includes(keyword) ||
                     (compactKw && hay.includes(compactKw)) ||
+                    (t.client_name && String(t.client_name).toLowerCase().includes(keyword)) ||
                     (db.client && String(db.client).toLowerCase().includes(keyword)) ||
                     (db.kecamatan && String(db.kecamatan).toLowerCase().includes(keyword)) ||
                     (db.kelurahan && String(db.kelurahan).toLowerCase().includes(keyword)) ||
@@ -1446,7 +1462,11 @@ async function renderTaskPage() {
     if (needFetch) {
         container.innerHTML = `<div class="col-span-full p-8 text-center text-slate-400 font-bold text-sm bg-white rounded-2xl border border-slate-200">⏳ Memuat halaman ${currentTaskPage} (${startIdx + 1}–${endIdx} dari ${totalTasks})...</div>`;
         try {
+            const hadMissingClient = paginatedData.some(t => !t.client_name || t.client_name === '-');
             await ensureDetailsLoaded(paginatedData);
+            if (hadMissingClient && paginatedData.some(t => t.client_name && t.client_name !== '-')) {
+                populateClientDropdown();
+            }
         } catch (err) {
             if (myRenderToken !== activeRenderToken) return;
             container.innerHTML = `<div class="col-span-full p-8 text-center text-red-500 font-bold text-sm bg-white rounded-2xl border border-slate-200">Gagal memuat halaman ${currentTaskPage}: ${escapeHtmlText(err.message)}</div>`;
@@ -1798,6 +1818,7 @@ window.closeModalEksekusi = function() {
 
     document.getElementById('formLogAktivitas').reset();
     resetBuktiFotoUI();
+    toggleJanjiBayar();
     document.body.style.overflow = 'auto';
 };
 
@@ -1851,6 +1872,12 @@ window.toggleJanjiBayar = function() {
     const val = document.getElementById('hasil_tindak_lanjut').value;
     const wrapDate = document.getElementById('wrapper_janji_bayar');
     const wrapNominal = document.getElementById('wrapper_nominal');
+    const wrapTitip = document.getElementById('wrapper_titip_pesan');
+    const lblTitip = document.getElementById('label_titip_pesan');
+    const inputTitip = document.getElementById('titip_pesan');
+    const inputCatatan = document.getElementById('catatan');
+    const lblCatatan = document.getElementById('label_catatan');
+    const isTitip = val.includes('Titip');
 
     if (val.includes('Janji') || val.includes('Cicil')) {
         wrapDate.style.display = 'block';
@@ -1864,6 +1891,26 @@ window.toggleJanjiBayar = function() {
     } else {
         wrapNominal.style.display = 'none';
         document.getElementById('nominal_bayar').value = '';
+    }
+
+    if (wrapTitip && lblTitip && inputTitip) {
+        if (isTitip) {
+            wrapTitip.className = 'bg-amber-50 border border-amber-300 rounded-xl p-3 animate-[slideUp_0.2s_ease-out]';
+            lblTitip.innerText = 'Isi Titip Pesan / Nama Penerima (Wajib)';
+            lblTitip.className = 'block text-[10px] font-black text-amber-800 uppercase tracking-widest mb-1.5';
+            inputTitip.required = true;
+            inputTitip.className = 'w-full bg-white border border-amber-300 rounded-xl px-4 py-3 text-xs focus:ring-2 focus:ring-amber-500 outline-none font-medium shadow-inner';
+            if (inputCatatan) inputCatatan.required = false;
+            if (lblCatatan) lblCatatan.innerText = 'Catatan Tambahan (Opsional)';
+        } else {
+            wrapTitip.className = '';
+            lblTitip.innerText = 'Titip Pesan (Opsional)';
+            lblTitip.className = 'block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1';
+            inputTitip.required = false;
+            inputTitip.className = 'w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs focus:ring-2 focus:ring-[#E65C00] outline-none font-medium shadow-inner';
+            if (inputCatatan) inputCatatan.required = true;
+            if (lblCatatan) lblCatatan.innerText = 'Catatan Tambahan';
+        }
     }
 };
 
@@ -1879,8 +1926,13 @@ document.getElementById('formLogAktivitas')?.addEventListener('submit', async (e
     const tglJanjiVal = document.getElementById('tgl_janji').value;
     const titipPesanVal = (document.getElementById('titip_pesan')?.value || '').trim();
     const catatanRaw = (document.getElementById('catatan')?.value || '').trim();
+    if (statusVal.includes('Titip') && !titipPesanVal) {
+        alert('❌ Wajib isi kolom Titip Pesan (nama penerima & isi pesan)!');
+        document.getElementById('titip_pesan')?.focus();
+        return;
+    }
     const catatanVal = titipPesanVal
-        ? `${catatanRaw}\n[Titip Pesan]: ${titipPesanVal}`
+        ? (catatanRaw ? `${catatanRaw}\n[Titip Pesan]: ${titipPesanVal}` : `[Titip Pesan]: ${titipPesanVal}`)
         : catatanRaw;
     const waktuVal = document.getElementById('waktu_eksekusi').value;
 

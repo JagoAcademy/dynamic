@@ -63,12 +63,16 @@
               </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div class="relative md:col-span-2">
-                  <span class="absolute inset-y-0 left-0 flex items-center pl-4 text-slate-400 text-sm">🔍</span>
-                  <input type="text" id="searchClient" onkeyup="filterLocalTasks()" placeholder="Cari nama debitur, User / User ID, No. Kartu, wilayah..." class="w-full bg-slate-50 border border-slate-200 text-slate-700 rounded-xl pl-10 pr-4 py-3 text-xs font-bold focus:ring-2 focus:ring-[#E65C00] outline-none transition-all shadow-inner">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div class="md:col-span-2">
+                  <label for="searchClient" class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1 ml-1">Cari Debitur / Client / Wilayah</label>
+                  <div class="relative">
+                      <span class="absolute inset-y-0 left-0 flex items-center pl-4 text-slate-400 text-sm">🔍</span>
+                      <input type="text" id="searchClient" oninput="filterLocalTasks()" placeholder="Cari nama debitur, client/bank, User ID, No. Kartu, wilayah..." class="w-full bg-slate-50 border border-slate-200 text-slate-700 rounded-xl pl-10 pr-4 py-3 text-xs font-bold focus:ring-2 focus:ring-[#E65C00] outline-none transition-all shadow-inner">
+                  </div>
               </div>
               <div>
+                  <label for="filterClient" class="block text-[9px] font-black text-[#E65C00] uppercase tracking-widest mb-1 ml-1">Filter Client / Bank</label>
                   <select id="filterClient" onchange="onClientFilterChange()" class="w-full bg-slate-50 border border-slate-200 text-slate-700 rounded-xl px-4 py-3 text-xs font-bold focus:ring-2 focus:ring-[#E65C00] outline-none shadow-inner">
                       <option value="ALL">🏢 Semua Client / Bank</option>
                   </select>
@@ -233,6 +237,7 @@
                          <option value="Bayar Sebagian">Bayar Sebagian / Cicil</option>
                          <option value="Lunas di Tempat">Lunas / Transfer Valid</option>
                          <option value="Rumah Kosong">Rumah Kosong / Tidak Bertemu</option>
+                         <option value="Titip Pesan">Titip Pesan</option>
                          <option value="Menolak Bayar">Keras Kepala / Menolak Membayar</option>
                          <option value="Alamat Palsu / Pindah">Alamat Fiktif / Pindah Rumah</option>
                      </select>
@@ -272,15 +277,15 @@
                  </div>
 
                  <!-- TITIP PESAN -->
-                 <div>
-                     <label class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Titip Pesan (Opsional)</label>
+                 <div id="wrapper_titip_pesan">
+                     <label id="label_titip_pesan" for="titip_pesan" class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Titip Pesan (Opsional)</label>
                      <textarea id="titip_pesan" rows="2" placeholder="Cth: Dititipkan ke Ibu/Satpam/Tetangga (nama & hubungan), isi pesan agar segera hubungi..." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs focus:ring-2 focus:ring-[#E65C00] outline-none font-medium shadow-inner"></textarea>
                  </div>
 
                  
 <!-- CATATAN TAMBAHAN -->
                  <div>
-                     <label class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Catatan Tambahan</label>
+                     <label id="label_catatan" for="catatan" class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Catatan Tambahan</label>
                      <textarea id="catatan" required placeholder="Tuliskan ringkasan negosiasi atau bukti..." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs focus:ring-2 focus:ring-[#E65C00] outline-none min-h-[100px] font-medium shadow-inner"></textarea>
                  </div>
                  
