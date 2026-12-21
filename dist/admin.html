@@ -28,7 +28,7 @@
     .modal-enter { animation: slideUp 0.3s ease-out forwards; }
     @keyframes slideUp { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
   </style>
-  <script type="module" crossorigin src="/assets/admin-tWTD9Qhk.js"></script>
+  <script type="module" crossorigin src="/assets/admin-DCiS-M7z.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/supabase-D0OOETQO.js">
 </head>
 <body class="flex h-screen overflow-hidden text-slate-800">
@@ -533,9 +533,9 @@
 
                
       <div style="margin:10px 0 12px;">
-        <label for="exp_pdf_filename" style="display:block;font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px;">Nama File PDF (Opsional)</label>
-        <input type="text" id="exp_pdf_filename" placeholder="Kosong = otomatis (contoh: Rekap_Mega_21Des)" autocomplete="off" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;background:#fff;color:#0f172a;" />
-        <div style="font-size:11px;color:#64748b;margin-top:4px;">Berlaku untuk PDF pakai foto maupun tanpa foto. Ekstensi .pdf ditambahkan otomatis.</div>
+        <label for="exp_pdf_filename" style="display:block;font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px;">Nama File PDF / Excel (Opsional)</label>
+        <input type="text" id="exp_pdf_filename" placeholder="Kosong = otomatis: jenis, status, tgl &amp; jam" autocomplete="off" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;background:#fff;color:#0f172a;" />
+        <div style="font-size:11px;color:#64748b;margin-top:4px;">Kosong = otomatis pakai status foto/Daily Log, status hasil, tgl &amp; jam. Ekstensi .pdf/.xlsx otomatis.</div>
       </div>
       <div class="flex flex-col sm:flex-row gap-2.5 w-full sm:w-auto">
                   <button type="button" onclick="exportLaporanExcel()" class="w-full sm:w-auto bg-green-600 hover:bg-green-700 text-white text-xs font-black px-5 py-3 rounded-xl shadow-sm active:scale-95 transition-all uppercase tracking-wider">

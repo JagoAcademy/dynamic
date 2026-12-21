@@ -3939,7 +3939,35 @@ window.exportLaporanExcel = async function() {
         }
 
         const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
-        const fname = `ACS_${filters.mode}_${slugFile(filters.client)}_${slugFile(colObj ? colObj.name : 'all')}_${filters.from || 'awal'}_${filters.to || 'skrg'}.xlsx`;
+        const fname = (() => {
+      const __rawCustom = (document.getElementById('exp_pdf_filename')?.value || '').trim();
+      const __cleanCustom = __rawCustom.replace(/(\s*\.(xlsx|xls|pdf))+$/i, '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
+      if (__cleanCustom) return __cleanCustom + '.xlsx';
+      const __mode = (document.getElementById('exp_mode')?.value || 'aktif').trim();
+      const __now = new Date();
+      const __p = (n) => String(n).padStart(2, '0');
+      const __tgl = __p(__now.getDate()) + '-' + __p(__now.getMonth() + 1) + '-' + __now.getFullYear();
+      const __jam = __p(__now.getHours()) + '.' + __p(__now.getMinutes());
+      if (__mode === 'dailylog') {
+        return 'Excel (Daily Log) ' + __tgl + ' ' + __jam + '.xlsx';
+      }
+      const __dlBase = document.getElementById('exp_excel_include_dl')?.checked ? 'Dengan Daily Log' : 'Tanpa Daily Log';
+      const __dl = __mode === 'history' ? 'History - ' + __dlBase : __dlBase;
+      const __stEl = document.getElementById('exp_status');
+      const __stVal = (__stEl?.value || 'ALL').trim();
+      const __stTxt = (__stEl?.selectedOptions?.[0]?.textContent || __stVal).trim();
+      let __stLabel = __stTxt;
+      if (__stVal === 'ALL') __stLabel = 'Semua Status';
+      else if (__stVal === 'Sudah Dikerjakan') __stLabel = 'Semua Status Sudah Dikerjakan';
+      else if (/janji bayar/i.test(__stTxt)) __stLabel = 'PTP';
+      else if (/gagal|invalid/i.test(__stTxt)) __stLabel = 'Invalid';
+      else if (/lunas/i.test(__stTxt)) __stLabel = 'Lunas';
+      else if (/cicil/i.test(__stTxt)) __stLabel = 'Cicil';
+      else if (/titip pesan/i.test(__stTxt)) __stLabel = 'Titip Pesan';
+      else if (/menunggu|ditugaskan/i.test(__stTxt)) __stLabel = 'Menunggu';
+      __stLabel = __stLabel.replace(/[\\/:*?"<>|()]+/g, ' ').replace(/\s+/g, ' ').trim();
+      return 'Excel (' + __dl + ') (' + __stLabel + ') ' + __tgl + ' ' + __jam + '.xlsx';
+    })();
         XLSX.writeFile(wb, fname);
     } catch (err) {
         alert('❌ Gagal membuat Excel: ' + err.message);
@@ -4233,7 +4261,27 @@ window.exportLaporanPDF = async function() {
         `;
 
         const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
-        const __defaultPdfName = `ACS_${filters.mode}_${slugFile(filters.client)}_${slugFile(colObj ? colObj.name : 'all')}_${filters.from || 'awal'}_${filters.to || 'skrg'}.pdf`;
+        const __defaultPdfName = (() => {
+      const __foto = document.getElementById('exp_pdf_with_photo')?.checked ? 'Dengan Foto' : 'Tanpa Foto';
+      const __stEl = document.getElementById('exp_status');
+      const __stVal = (__stEl?.value || 'ALL').trim();
+      const __stTxt = (__stEl?.selectedOptions?.[0]?.textContent || __stVal).trim();
+      let __stLabel = __stTxt;
+      if (__stVal === 'ALL') __stLabel = 'Semua Status';
+      else if (__stVal === 'Sudah Dikerjakan') __stLabel = 'Semua Status Sudah Dikerjakan';
+      else if (/janji bayar/i.test(__stTxt)) __stLabel = 'PTP';
+      else if (/gagal|invalid/i.test(__stTxt)) __stLabel = 'Invalid';
+      else if (/lunas/i.test(__stTxt)) __stLabel = 'Lunas';
+      else if (/cicil/i.test(__stTxt)) __stLabel = 'Cicil';
+      else if (/titip pesan/i.test(__stTxt)) __stLabel = 'Titip Pesan';
+      else if (/menunggu|ditugaskan/i.test(__stTxt)) __stLabel = 'Menunggu';
+      __stLabel = __stLabel.replace(/[\\/:*?"<>|()]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const __now = new Date();
+      const __p = (n) => String(n).padStart(2, '0');
+      const __tgl = __p(__now.getDate()) + '-' + __p(__now.getMonth() + 1) + '-' + __now.getFullYear();
+      const __jam = __p(__now.getHours()) + '.' + __p(__now.getMinutes());
+      return 'PDF (' + __foto + ') (' + __stLabel + ') ' + __tgl + ' ' + __jam + '.pdf';
+    })();
     const __rawCustomPdf = (document.getElementById('exp_pdf_filename')?.value || '').trim();
     const __cleanCustomPdf = __rawCustomPdf.replace(/(\s*\.pdf)+$/i, '').replace(/[\\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
     const fname = __cleanCustomPdf ? `${__cleanCustomPdf}.pdf` : __defaultPdfName;
