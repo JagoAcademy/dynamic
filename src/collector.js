@@ -695,10 +695,13 @@ function extractDualAddresses(rawData, fallbackAlamatLengkap, isValidFn) {
         }
     }
 
-    // 2. Cari alamat kedua / lainnya agar bisa tampil 2-2nya bila berbeda
+    // 2. Cari alamat kedua / lainnya (MAIN = Alamat Utama) agar bisa tampil 2-2nya bila berbeda
     const otherCandidates = [];
     const namedOtherCols = [
-        ['ALAMAT MAIN', 'Alamat Main'],
+        ['MAIN', 'Alamat Utama'],
+        ['MAIN ADDRESS', 'Alamat Utama'],
+        ['MAIN ALAMAT', 'Alamat Utama'],
+        ['ALAMAT MAIN', 'Alamat Utama'],
         ['ALAMAT UTAMA', 'Alamat Utama'],
         ['ALAMAT LENGKAP', 'Alamat Lengkap'],
         ['ALAMAT DOMISILI', 'Alamat Domisili'],
@@ -789,13 +792,37 @@ function extractDualAddresses(rawData, fallbackAlamatLengkap, isValidFn) {
     }
 
     const hasBoth = Boolean(alamatKtpFull && alamatOtherFull && normText(alamatKtpFull) !== normText(alamatOtherFull));
+    const otherIsUtama = otherLabel === 'Alamat Utama';
+    let primaryLabel = '';
+    let primaryAddr = '';
+    let secondaryLabel = '';
+    let secondaryAddr = '';
+
+    if (hasBoth) {
+        if (otherIsUtama) {
+            primaryLabel = 'Alamat Utama';
+            primaryAddr = alamatOtherFull;
+            secondaryLabel = 'Alamat KTP';
+            secondaryAddr = alamatKtpFull;
+        } else {
+            primaryLabel = 'Alamat KTP';
+            primaryAddr = alamatKtpFull;
+            secondaryLabel = otherLabel || 'Alamat Lain';
+            secondaryAddr = alamatOtherFull;
+        }
+    } else if (alamatKtpFull) {
+        primaryLabel = 'Alamat KTP';
+        primaryAddr = alamatKtpFull;
+    } else if (alamatOtherFull) {
+        primaryLabel = otherLabel || 'Alamat Lengkap';
+        primaryAddr = alamatOtherFull;
+    }
+
     let combinedText = '';
     if (hasBoth) {
-        combinedText = `Alamat KTP: ${alamatKtpFull} | ${otherLabel || 'Alamat Lain'}: ${alamatOtherFull}`;
-    } else if (alamatKtpFull) {
-        combinedText = alamatKtpFull;
-    } else if (alamatOtherFull) {
-        combinedText = alamatOtherFull;
+        combinedText = `${primaryLabel}: ${primaryAddr} | ${secondaryLabel}: ${secondaryAddr}`;
+    } else if (primaryAddr) {
+        combinedText = primaryAddr;
     } else {
         combinedText = extraWilayah.filter(Boolean).join(', ');
     }
@@ -806,12 +833,12 @@ function extractDualAddresses(rawData, fallbackAlamatLengkap, isValidFn) {
         kotaTemplate,
         posTemplate,
         hasBoth,
-        primaryLabel: alamatKtpFull ? 'Alamat KTP' : (otherLabel || 'Alamat Lengkap'),
-        primaryAddr: alamatKtpFull || alamatOtherFull || '',
-        secondaryLabel: hasBoth ? (otherLabel || 'Alamat Lain') : '',
-        secondaryAddr: hasBoth ? alamatOtherFull : '',
+        primaryLabel: primaryLabel || 'Alamat Lengkap',
+        primaryAddr,
+        secondaryLabel,
+        secondaryAddr,
         combinedText,
-        mapsQuery: alamatKtpFull || alamatOtherFull || extraWilayah.filter(Boolean).join(', ') || ''
+        mapsQuery: primaryAddr || secondaryAddr || extraWilayah.filter(Boolean).join(', ') || ''
     };
 }
 
@@ -849,18 +876,68 @@ function getDebiturAmount(contactInfo) {
     return 0;
 }
 
-function getDebiturPhone(contactInfo) {
-    if (!contactInfo) return '';
+function normalizeIndoPhone(raw) {
+    if (!isValidVal(raw)) return { raw: '', display: '', waDigits: '', telDigits: '' };
+    const str = String(raw).trim();
+    const firstPart = str.split(/[\/,;|]+/).map(s => s.trim()).find(s => s.replace(/\D/g, '').length >= 7) || str;
+    const digits = firstPart.replace(/\D/g, '');
+    if (!digits) return { raw: str, display: str, waDigits: '', telDigits: '' };
+
+    const isMulti = firstPart !== str && str.replace(/\D/g, '').length > digits.length + 2;
+    let waDigits = digits;
+    let telDigits = digits;
+    let displaySingle = firstPart;
+
+    if (digits.startsWith('0')) {
+        waDigits = '62' + digits.slice(1);
+        telDigits = digits;
+        displaySingle = digits;
+    } else if (digits.startsWith('62')) {
+        waDigits = digits;
+        telDigits = '0' + digits.slice(2);
+        displaySingle = '0' + digits.slice(2);
+    } else if (/^8\d{7,13}$/.test(digits)) {
+        waDigits = '62' + digits;
+        telDigits = '0' + digits;
+        displaySingle = '0' + digits;
+    }
+    return { raw: str, display: isMulti ? str : displaySingle, waDigits, telDigits };
+}
+
+function isDebiturHpKey(rawKey) {
+    const nk = normalizeKeyForMatch(rawKey);
+    if (/\b(kantor|office|ec|emergency|perusahaan|kerja|keluarga|saudara|pasangan|ibu|ayah|suami|istri|referensi|ref|penjamin)\b/.test(nk)) {
+        return false;
+    }
+    return /^(hp|no\s*hp|nomor\s*hp|hp\s*debitur|hp\s*nasabah|no\s*hp\s*debitur|no\s*hp\s*nasabah|handphone|mobile|phone|no\s*telp|no\s*telepon|telepon|telp|wa|whatsapp|no\s*wa|no\s*whatsapp)$/.test(nk)
+        || /\b(hp|whatsapp|handphone|mobile)\b/.test(nk);
+}
+
+function getDebiturPhoneInfo(contactInfo) {
+    if (!contactInfo || typeof contactInfo !== 'object') {
+        return { key: null, raw: '', display: '', waDigits: '', telDigits: '' };
+    }
     const keys = Object.keys(contactInfo);
-    const priority = ['hp', 'no whatsapp', 'no_whatsapp', 'whatsapp', 'wa', 'no hp', 'telepon', 'telp'];
+    const priority = ['hp', 'no hp', 'hp debitur', 'hp nasabah', 'no whatsapp', 'whatsapp', 'no wa', 'wa', 'handphone', 'mobile', 'telepon', 'telp', 'phone'];
     for (const target of priority) {
         const found = keys.find(k => {
-            const lk = k.trim().toLowerCase();
-            return (lk === target || lk.includes(target)) && !lk.includes('kantor') && !lk.includes('ec');
+            const nk = normalizeKeyForMatch(k);
+            if (/\b(kantor|office|ec|emergency|perusahaan|kerja|keluarga|saudara|pasangan|ibu|ayah|suami|istri|referensi|ref|penjamin)\b/.test(nk)) return false;
+            return nk === target;
         });
-        if (found && isValidVal(contactInfo[found])) return String(contactInfo[found]).trim();
+        if (found && isValidVal(contactInfo[found])) {
+            return { key: found, ...normalizeIndoPhone(contactInfo[found]) };
+        }
     }
-    return '';
+    const fallback = keys.find(k => isDebiturHpKey(k) && isValidVal(contactInfo[k]));
+    if (fallback) {
+        return { key: fallback, ...normalizeIndoPhone(contactInfo[fallback]) };
+    }
+    return { key: null, raw: '', display: '', waDigits: '', telDigits: '' };
+}
+
+function getDebiturPhone(contactInfo) {
+    return getDebiturPhoneInfo(contactInfo).display;
 }
 
 function getDebiturFullAddress(db, contactInfo) {
@@ -1005,7 +1082,8 @@ function attachDebiturMeta(task, debiturDetail) {
     const dName = getDebiturName(debiturDetail, task.sumber_tabel);
     const cInfo = task.sumber_tabel === 'excel_debitur' ? debiturDetail.debitur : debiturDetail.contact_info;
     const dualId = getDebiturIdentifiers(debiturDetail, cInfo);
-    const extraTokens = [dName, dualId.userIdCard, dualId.debiturId, debiturDetail.nik || '', debiturDetail.client || ''];
+    const hpInfoMeta = getDebiturPhoneInfo(cInfo);
+    const extraTokens = [dName, dualId.userIdCard, dualId.debiturId, hpInfoMeta.display, hpInfoMeta.raw, debiturDetail.nik || '', debiturDetail.client || ''];
 
     if (cInfo && typeof cInfo === 'object') {
         for (const [k, v] of Object.entries(cInfo)) {
@@ -1501,8 +1579,8 @@ async function renderTaskPage() {
         const numericAmount = getDebiturAmount(contactInfo);
         const formatRp = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(numericAmount);
 
-        const wa = getDebiturPhone(contactInfo);
-        const linkWa = wa ? `https://wa.me/${wa.replace(/\D/g, '').replace(/^0/, '62')}` : '#';
+        const hpInfo = getDebiturPhoneInfo(contactInfo);
+        const linkWa = hpInfo.waDigits ? `https://wa.me/${hpInfo.waDigits}` : '';
 
         const kelDisplay = db.kelurahan || (contactInfo && isValidVal(contactInfo['KEL']) ? contactInfo['KEL'] : '');
         const kecDisplay = db.kecamatan || (contactInfo && isValidVal(contactInfo['KEC']) ? contactInfo['KEC'] : '');
@@ -1544,6 +1622,19 @@ async function renderTaskPage() {
 
                 <h3 class="font-black text-[#0B1B3D] text-[15px] uppercase leading-tight mb-1.5">${escapeHtmlText(namaDebitur)}</h3>
 
+                <!-- HP DEBITUR -->
+                <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-1.5 mb-2.5 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <span class="text-[9px] font-black text-emerald-700 uppercase tracking-wider block leading-none mb-0.5">📱 HP Debitur</span>
+                        ${hpInfo.display
+                            ? `<p class="font-black text-[#0B1B3D] text-[12px] tracking-wide leading-tight break-all">${escapeHtmlText(hpInfo.display)}</p>`
+                            : `<p class="font-bold text-slate-400 text-[11px] leading-tight">-</p>`}
+                    </div>
+                    ${hpInfo.telDigits
+                        ? `<a href="tel:${escapeHtmlText(hpInfo.telDigits)}" class="shrink-0 bg-white hover:bg-emerald-100 text-emerald-700 border border-emerald-300 rounded-lg px-2 py-1 text-[9px] font-black uppercase tracking-wider">Telp</a>`
+                        : ''}
+                </div>
+
                 ${buildStartEndBoxHtml(contactInfo, task.tenggat_waktu)}
                 ${buildDiskonBoxHtml(db)}
                 ${task.catatan_admin ? `<div class="bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 mb-2.5 text-[10px] font-bold text-amber-800">📌 Catatan Admin: ${escapeHtmlText(task.catatan_admin)}</div>` : ''}
@@ -1563,9 +1654,9 @@ async function renderTaskPage() {
                     <button type="button" onclick="openModalDetailByTaskId('${escapeAttr(task.id)}')" class="col-span-2 bg-slate-100 text-slate-600 text-[10px] font-black rounded-xl uppercase tracking-widest hover:bg-slate-200 transition-all border border-slate-200 w-full py-3 shadow-sm">
                         🔍 Rincian
                     </button>
-                    <a href="${linkWa}" target="_blank" class="col-span-1 bg-green-50 text-green-600 border border-green-200 rounded-xl flex items-center justify-center hover:bg-green-100 transition-colors shadow-sm">
-                        <span class="text-xl leading-none pt-0.5">📞</span>
-                    </a>
+                    ${linkWa
+                        ? `<a href="${escapeHtmlText(linkWa)}" target="_blank" rel="noopener" class="col-span-1 bg-green-50 text-green-600 border border-green-200 rounded-xl flex items-center justify-center hover:bg-green-100 transition-colors shadow-sm"><span class="text-xl leading-none pt-0.5">📞</span></a>`
+                        : `<span class="col-span-1 bg-slate-50 text-slate-300 border border-slate-200 rounded-xl flex items-center justify-center cursor-not-allowed"><span class="text-xl leading-none pt-0.5">📞</span></span>`}
                     <button type="button" onclick="openModalEksekusiByTaskId('${escapeAttr(task.id)}')" class="col-span-1 text-white rounded-xl flex items-center justify-center transition-all active:scale-95 shadow-sm border w-full ${btnStyle}">
                         <span class="text-sm font-bold pt-0.5 text-white">${btnText}</span>
                     </button>
@@ -1592,7 +1683,10 @@ async function renderTaskPage() {
 // ==========================================
 function formatTemplateLabel(rawKey) {
     const k = rawKey.trim().toUpperCase();
-    if (normalizeKeyForMatch(rawKey) === 'user') return 'USER (USER ID)';
+    const nk = normalizeKeyForMatch(rawKey);
+    if (nk === 'user') return 'USER (USER ID)';
+    if (nk === 'main' || nk === 'main address' || nk === 'main alamat') return 'ALAMAT UTAMA (MAIN)';
+    if (nk === 'alamat main') return 'ALAMAT UTAMA';
     if (k === 'KOTA.1' || k === 'KOTA_1') return 'KOTA KANTOR';
     if (k === 'KODE POS.1' || k === 'KODE POS_1') return 'KODE POS KANTOR';
     if (k === 'KOTA.2' || k === 'KOTA_2') return 'KOTA EC';
@@ -1655,12 +1749,42 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded, extraMeta = null
 
     document.getElementById('detail_nama').innerText = nama;
 
+    const hpInfo = getDebiturPhoneInfo(infoData);
+    const detailHpEl = document.getElementById('detail_hp_box');
+    if (detailHpEl) {
+        if (hpInfo.display) {
+            const telBtn = hpInfo.telDigits
+                ? `<a href="tel:${escapeHtmlText(hpInfo.telDigits)}" class="bg-slate-800 hover:bg-slate-900 text-white px-3 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1 active:scale-95">📞 Telp</a>`
+                : '';
+            const waBtn = hpInfo.waDigits
+                ? `<a href="https://wa.me/${escapeHtmlText(hpInfo.waDigits)}" target="_blank" rel="noopener" class="bg-green-600 hover:bg-green-700 text-white px-3 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1 active:scale-95">💬 WA</a>`
+                : '';
+            detailHpEl.innerHTML = `
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="min-w-0">
+                        <p class="text-[9px] font-black text-emerald-700 uppercase tracking-widest mb-0.5">📱 No. HP Debitur</p>
+                        <p class="text-sm font-black text-[#0B1B3D] tracking-wide break-all">${escapeHtmlText(hpInfo.display)}</p>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">${telBtn}${waBtn}</div>
+                </div>
+            `;
+        } else {
+            detailHpEl.innerHTML = `
+                <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5">📱 No. HP Debitur</p>
+                <p class="text-xs font-bold text-slate-400">Belum tersedia</p>
+            `;
+        }
+        detailHpEl.classList.remove('hidden');
+    }
+
     const addrInfo = extractDualAddresses(infoData, alamat, isValidVal);
     const detailAlamatEl = document.getElementById('detail_alamat');
     if (addrInfo.hasBoth) {
+        const maps1 = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addrInfo.primaryAddr)}`;
+        const maps2 = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addrInfo.secondaryAddr)}`;
         detailAlamatEl.innerHTML =
-            `<span class="block"><span class="block text-[9px] font-black text-emerald-700 uppercase tracking-wider mb-0.5">${escapeHtmlText(addrInfo.primaryLabel)}</span>${escapeHtmlText(addrInfo.primaryAddr)}</span>` +
-            `<span class="block mt-2 pt-2 border-t border-slate-100"><span class="block text-[9px] font-black text-blue-700 uppercase tracking-wider mb-0.5">${escapeHtmlText(addrInfo.secondaryLabel)}</span>${escapeHtmlText(addrInfo.secondaryAddr)}</span>`;
+            `<span class="block"><span class="flex items-center justify-between gap-2 mb-0.5"><span class="text-[9px] font-black text-emerald-700 uppercase tracking-wider">${escapeHtmlText(addrInfo.primaryLabel)}</span><a href="${escapeHtmlText(maps1)}" target="_blank" rel="noopener" class="text-[9px] font-black text-blue-600 hover:underline">📍 Maps</a></span>${escapeHtmlText(addrInfo.primaryAddr)}</span>` +
+            `<span class="block mt-2 pt-2 border-t border-slate-100"><span class="flex items-center justify-between gap-2 mb-0.5"><span class="text-[9px] font-black text-blue-700 uppercase tracking-wider">${escapeHtmlText(addrInfo.secondaryLabel)}</span><a href="${escapeHtmlText(maps2)}" target="_blank" rel="noopener" class="text-[9px] font-black text-blue-600 hover:underline">📍 Maps</a></span>${escapeHtmlText(addrInfo.secondaryAddr)}</span>`;
     } else if (addrInfo.primaryAddr) {
         detailAlamatEl.innerHTML =
             `<span class="block"><span class="block text-[9px] font-black text-emerald-700 uppercase tracking-wider mb-0.5">${escapeHtmlText(addrInfo.primaryLabel)}</span>${escapeHtmlText(addrInfo.primaryAddr)}</span>`;
@@ -1668,17 +1792,26 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded, extraMeta = null
         detailAlamatEl.innerText = alamat || '-';
     }
 
+    const btnMaps = document.getElementById('btn_maps_link');
     const queryMaps = addrInfo.mapsQuery || (alamat && alamat !== '-' ? alamat.replace(/^Alamat\s+[^:]+:\s*/i, '') : '') || (nama + ' ' + (infoData.KOTA || infoData.KEC || infoData.KECAMATAN || ''));
-    document.getElementById('btn_maps_link').href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryMaps)}`;
+    if (btnMaps) {
+        btnMaps.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryMaps)}`;
+        btnMaps.innerHTML = addrInfo.primaryLabel === 'Alamat Utama'
+            ? `<span class="text-base">📍</span> LACAK ALAMAT UTAMA`
+            : `<span class="text-base">📍</span> LACAK DI GOOGLE MAPS`;
+    }
 
     const listContainer = document.getElementById('detail_json_list');
 
     let htmlIdentitasAtas = '';
     let htmlTagihan = '';
     let htmlPribadi = '';
+    let htmlAlamatMain = '';
     let htmlAlamat = '';
     let htmlKantor = '';
     let htmlEC = '';
+    let htmlStartRow = '';
+    let htmlEndRow = '';
     let htmlCollectorField = '';
 
     for (const [key, value] of Object.entries(infoData)) {
@@ -1711,6 +1844,9 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded, extraMeta = null
                 const fRp = formatRupiahDisplay(value);
                 if (fRp !== '-') cleanValue = fRp;
             }
+        } else if (isDebiturHpKey(key) && cleanValue !== '-') {
+            const normHp = normalizeIndoPhone(value);
+            if (normHp.display) cleanValue = normHp.display;
         }
 
         if (lowerKey === 'va' && cleanValue !== '-') {
@@ -1725,6 +1861,18 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded, extraMeta = null
                 <span class="text-[11px] font-black text-slate-700 w-[58%] text-right break-words leading-tight">${displayValue}</span>
             </div>
         `;
+
+        if (/^(start|start\s*date|tgl\s*start|tanggal\s*start)$/.test(nk)) {
+            htmlStartRow += rowHtml;
+            continue;
+        }
+        if (/^(end|end\s*date|tgl\s*end|tanggal\s*end)$/.test(nk)) {
+            htmlEndRow += rowHtml;
+            continue;
+        }
+        if (hpInfo.key && key === hpInfo.key) {
+            continue;
+        }
 
         if (nk === 'user' || nk === 'user no' || nk === 'no user' ||
             lowerKey.match(/^(no\s*nasabah\/?\s*no\s*kartu|no\s*kartu|no\s*nasabah|no\s*debitur|no\s*akun|debtor|debtor\s*id|debitur\s*id|id\s*debitur|user\s*id|userid|user_id|nik|cif|customer\s*id|cust\s*id|card\s*no|card\s*number)$/) ||
@@ -1747,6 +1895,12 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded, extraMeta = null
         else if (lowerKey.includes(' ec') || lowerKey.startsWith('ec') || lowerKey === 'kota.2' || lowerKey === 'kota_2' || lowerKey === 'kode pos.2' || lowerKey === 'kode pos_2') {
             htmlEC += rowHtml;
         }
+        else if (nk === 'main' || nk === 'main address' || nk === 'main alamat' || nk === 'alamat main' || nk === 'alamat utama') {
+            htmlAlamatMain += rowHtml;
+        }
+        else if (isDebiturHpKey(key)) {
+            htmlIdentitasAtas += rowHtml;
+        }
         else if (lowerKey.match(/^(alamat|kota|kode\s*pos|kec|kel|city|kecamatan|kelurahan|provinsi)/)) {
             htmlAlamat += rowHtml;
         }
@@ -1755,14 +1909,17 @@ window.openModalDetail = function(nama, alamat, jsonStrEncoded, extraMeta = null
         }
     }
 
+    const htmlAlamatFinal = htmlAlamatMain + htmlAlamat;
+    const htmlCollectorFinal = htmlStartRow + htmlEndRow + htmlCollectorField;
+
     listContainer.innerHTML = `
         ${htmlIdentitasAtas ? `<div class="mb-4 bg-orange-50/50 p-3 rounded-xl border border-orange-200"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-orange-200"><span class="text-sm">💳</span><p class="text-[10px] font-black text-[#E65C00] uppercase tracking-widest">User ID / No. Kartu & Debitur ID</p></div>${htmlIdentitasAtas}</div>` : ''}
         ${htmlTagihan ? `<div class="mb-4 bg-red-50/30 p-3 rounded-xl border border-red-100"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-red-100"><span class="text-sm">💰</span><p class="text-[10px] font-black text-red-600 uppercase tracking-widest">Detail Keuangan & Pinjaman</p></div>${htmlTagihan}</div>` : ''}
         ${htmlPribadi ? `<div class="mb-4 bg-blue-50/30 p-3 rounded-xl border border-blue-100"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-blue-100"><span class="text-sm">👤</span><p class="text-[10px] font-black text-blue-600 uppercase tracking-widest">Profil Pribadi</p></div>${htmlPribadi}</div>` : ''}
-        ${htmlAlamat ? `<div class="mb-4 bg-emerald-50/30 p-3 rounded-xl border border-emerald-100"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-emerald-100"><span class="text-sm">🏠</span><p class="text-[10px] font-black text-emerald-700 uppercase tracking-widest">Alamat Domisili & KTP</p></div>${htmlAlamat}</div>` : ''}
+        ${htmlAlamatFinal ? `<div class="mb-4 bg-emerald-50/30 p-3 rounded-xl border border-emerald-100"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-emerald-100"><span class="text-sm">🏠</span><p class="text-[10px] font-black text-emerald-700 uppercase tracking-widest">Alamat Domisili & KTP</p></div>${htmlAlamatFinal}</div>` : ''}
         ${htmlKantor ? `<div class="mb-4 bg-amber-50/30 p-3 rounded-xl border border-amber-100"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-amber-100"><span class="text-sm">🏢</span><p class="text-[10px] font-black text-amber-700 uppercase tracking-widest">Data Kantor & Pekerjaan</p></div>${htmlKantor}</div>` : ''}
         ${htmlEC ? `<div class="mb-4 bg-purple-50/30 p-3 rounded-xl border border-purple-100"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-purple-100"><span class="text-sm">☎️</span><p class="text-[10px] font-black text-purple-700 uppercase tracking-widest">Emergency Contact (EC)</p></div>${htmlEC}</div>` : ''}
-        ${htmlCollectorField ? `<div class="mb-2 bg-slate-50/60 p-3 rounded-xl border border-slate-200"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-slate-200"><span class="text-sm">📋</span><p class="text-[10px] font-black text-slate-600 uppercase tracking-widest">Kontak & Collector Field</p></div>${htmlCollectorField}</div>` : ''}
+        ${htmlCollectorFinal ? `<div class="mb-2 bg-slate-50/60 p-3 rounded-xl border border-slate-200"><div class="flex items-center gap-2 mb-2 pb-1.5 border-b border-slate-200"><span class="text-sm">📋</span><p class="text-[10px] font-black text-slate-600 uppercase tracking-widest">Kontak & Collector Field</p></div>${htmlCollectorFinal}</div>` : ''}
     `;
 
     const paramTitle = listContainer.previousElementSibling;
