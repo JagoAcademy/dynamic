@@ -4233,7 +4233,10 @@ window.exportLaporanPDF = async function() {
         `;
 
         const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
-        const fname = `ACS_${filters.mode}_${slugFile(filters.client)}_${slugFile(colObj ? colObj.name : 'all')}_${filters.from || 'awal'}_${filters.to || 'skrg'}.pdf`;
+        const __defaultPdfName = `ACS_${filters.mode}_${slugFile(filters.client)}_${slugFile(colObj ? colObj.name : 'all')}_${filters.from || 'awal'}_${filters.to || 'skrg'}.pdf`;
+    const __rawCustomPdf = (document.getElementById('exp_pdf_filename')?.value || '').trim();
+    const __cleanCustomPdf = __rawCustomPdf.replace(/(\s*\.pdf)+$/i, '').replace(/[\\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
+    const fname = __cleanCustomPdf ? `${__cleanCustomPdf}.pdf` : __defaultPdfName;
         const canvasScale = dataset.rows.length > EXPORT_LIMITS.pdfWarn ? 1.2 : 1.6;
 
         const opt = {
