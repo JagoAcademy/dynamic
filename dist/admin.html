@@ -28,7 +28,7 @@
     .modal-enter { animation: slideUp 0.3s ease-out forwards; }
     @keyframes slideUp { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
   </style>
-  <script type="module" crossorigin src="/assets/admin-3JtU1jLO.js"></script>
+  <script type="module" crossorigin src="/assets/admin-DPCa9M3m.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/supabase-D0OOETQO.js">
 </head>
 <body class="flex h-screen overflow-hidden text-slate-800">
@@ -61,6 +61,14 @@
 
       <button data-target="antrean" class="nav-item w-full flex items-center px-3 py-3 rounded-lg text-sm font-semibold hover:bg-white/5 transition-all text-left mt-1">
         <span class="mr-3 text-lg">⏳</span> Menunggu Penugasan
+      </button>
+
+      <button data-target="dailylog" class="nav-item w-full flex items-center px-3 py-3 rounded-lg text-sm font-semibold hover:bg-white/5 transition-all text-left mt-1">
+        <span class="mr-3 text-lg">📓</span> Daily Log Kolektor
+      </button>
+
+      <button data-target="export" class="nav-item w-full flex items-center px-3 py-3 rounded-lg text-sm font-semibold hover:bg-white/5 transition-all text-left mt-1">
+        <span class="mr-3 text-lg">📤</span> Laporan & Export
       </button>
 
       <p class="px-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2 mt-6">Database</p>
@@ -197,23 +205,53 @@
 
       <!-- TAB 3: STATUS PENUGASAN (MONITORING) -->
       <div id="monitoring" class="section-tab">
-         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm mb-6 flex flex-col md:flex-row justify-between items-center gap-4">
-            <div class="flex items-center gap-3 w-full md:w-auto">
-               <span class="text-2xl">📊</span>
-               <h2 class="text-sm font-black text-[#0B1B3D] uppercase">Monitoring Hasil Kolektor</h2>
+         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm mb-4 space-y-4">
+            <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+               <div class="flex items-center gap-3">
+                  <span class="text-2xl">📊</span>
+                  <div>
+                     <h2 class="text-sm font-black text-[#0B1B3D] uppercase">Monitoring & History Kolektor</h2>
+                     <p class="text-[10px] font-bold text-slate-400">Kelola perpanjang, sudah cicil, pindah FC, tarik data & lunas diskon</p>
+                  </div>
+               </div>
+               <div class="flex gap-2 w-full md:w-auto">
+                  <button type="button" id="btnMonModeAktif" onclick="setMonitorViewMode('aktif')" class="flex-1 md:flex-none px-4 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider bg-[#0B1B3D] text-white transition-all">📋 Penugasan Aktif</button>
+                  <button type="button" id="btnMonModeHistory" onclick="setMonitorViewMode('history')" class="flex-1 md:flex-none px-4 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">📜 Semua History</button>
+               </div>
             </div>
-            <div class="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
-                <select id="filter_mon_kolektor" onchange="runMonitorFilter()" class="w-full sm:w-48 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500"><option value="ALL">Semua Kolektor</option></select>
-                <select id="filter_mon_status" onchange="runMonitorFilter()" class="w-full sm:w-48 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input type="text" id="filter_mon_search" onkeyup="runMonitorFilter()" placeholder="Cari nama / user ID / client..." class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-orange-500">
+                <select id="filter_mon_kolektor" onchange="runMonitorFilter()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500"><option value="ALL">Semua Kolektor</option></select>
+                <select id="filter_mon_kategori" onchange="runMonitorFilter()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500">
+                   <option value="ALL">Semua Kategori</option>
+                   <option value="Baru">Baru (Bulan Ini)</option>
+                   <option value="Perpanjang">Perpanjang</option>
+                   <option value="Sudah Cicil">Sudah Cicil</option>
+                </select>
+                <select id="filter_mon_status" onchange="runMonitorFilter()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500">
                    <option value="ALL">Semua Status</option>
                    <option value="Ditugaskan">Menunggu Dikerjakan</option>
-                   <option value="Janji">Janji Bayar / Cicil</option>
+                   <option value="Janji">Janji Bayar</option>
+                   <option value="Sebagian">Bayar Sebagian / Sudah Cicil</option>
                    <option value="Lunas">Lunas / Transfer</option>
                    <option value="Gagal">Gagal / Invalid</option>
+                </select>
+                <select id="filter_mon_aksi" onchange="runMonitorFilter()" class="hidden bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500">
+                   <option value="ALL">Semua Aktivitas</option>
+                   <option value="Laporan Kunjungan">Laporan Kunjungan</option>
+                   <option value="Perpanjang">Perpanjang</option>
+                   <option value="Sudah Cicil">Sudah Cicil</option>
+                   <option value="Pindah Kolektor">Pindah Kolektor</option>
+                   <option value="Tarik Data">Tarik Data</option>
                 </select>
             </div>
          </div>
          <div id="monitoring-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+         <div id="monitoring-pagination" class="hidden flex justify-between items-center mt-5 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+            <button type="button" id="btn-mon-prev" onclick="prevMonitorPage()" class="bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold px-4 py-2.5 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed">⬅️ Prev</button>
+            <span id="mon-page-info" class="text-[11px] font-bold text-slate-500">Halaman 1 / 1</span>
+            <button type="button" id="btn-mon-next" onclick="nextMonitorPage()" class="bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold px-4 py-2.5 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed">Next ➡️</button>
+         </div>
       </div>
 
       <!-- TAB 4: MENUNGGU PENUGASAN (ANTREAN) -->
@@ -317,6 +355,206 @@
               <button id="btn-next" onclick="nextMasterPage()" class="bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold px-4 py-2.5 rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed">Next</button>
            </div>
         </div>
+      </div>
+
+      <!-- TAB 6: DAILY LOG KOLEKTOR -->
+      <div id="dailylog" class="section-tab">
+         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm mb-5 space-y-4">
+            <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+               <div class="flex items-center gap-3">
+                  <span class="text-2xl">📓</span>
+                  <div>
+                     <h2 class="text-sm font-black text-[#0B1B3D] uppercase">Daily Log Aktivitas Kolektor</h2>
+                     <p class="text-[10px] font-bold text-slate-400">Gabungan log harian manual & laporan kunjungan otomatis kolektor</p>
+                  </div>
+               </div>
+               <div class="flex gap-2">
+                  <button type="button" onclick="resetDailyLogDate()" class="bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-black px-3.5 py-2 rounded-xl uppercase">Semua Tanggal</button>
+                  <button type="button" onclick="fetchAllData()" class="bg-[#0B1B3D] hover:bg-slate-800 text-white text-[11px] font-black px-3.5 py-2 rounded-xl uppercase">🔄 Refresh</button>
+               </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+               <input type="date" id="filter_dl_tanggal" onchange="runDailyLogFilter()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500">
+               <select id="filter_dl_kolektor" onchange="runDailyLogFilter()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500"><option value="ALL">Semua Kolektor</option></select>
+               <select id="filter_dl_sumber" onchange="runDailyLogFilter()" class="bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-semibold focus:ring-2 focus:ring-orange-500">
+                  <option value="ALL">Semua Sumber Log</option>
+                  <option value="manual">Log Manual Kolektor</option>
+                  <option value="otomatis_kunjungan">Otomatis Kunjungan</option>
+               </select>
+            </div>
+         </div>
+         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm"><p class="text-[10px] font-black text-slate-400 uppercase">Total Log</p><p id="dl_stat_total" class="text-2xl font-black text-[#0B1B3D] mt-1">0</p></div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm"><p class="text-[10px] font-black text-slate-400 uppercase">Kolektor Aktif</p><p id="dl_stat_cols" class="text-2xl font-black text-emerald-600 mt-1">0</p></div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm"><p class="text-[10px] font-black text-slate-400 uppercase">Log Manual</p><p id="dl_stat_manual" class="text-2xl font-black text-blue-600 mt-1">0</p></div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm"><p class="text-[10px] font-black text-slate-400 uppercase">Kunjungan Otomatis</p><p id="dl_stat_auto" class="text-2xl font-black text-[#E65C00] mt-1">0</p></div>
+         </div>
+         <div id="dailylog-admin-list" class="space-y-3"></div>
+      </div>
+
+      <!-- TAB 7: LAPORAN & EXPORT -->
+      <div id="export" class="section-tab">
+         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm mb-5 space-y-4">
+            <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b border-slate-100 pb-3">
+               <div class="flex items-center gap-3">
+                  <span class="text-2xl">📤</span>
+                  <div>
+                     <h2 class="text-sm font-black text-[#0B1B3D] uppercase">Pusat Laporan & Export Data</h2>
+                     <p class="text-[10px] font-bold text-slate-400">Export Excel multi-sheet & PDF rekap berdasarkan periode, klien, kolektor, atau status</p>
+                  </div>
+               </div>
+               <button type="button" onclick="fetchAllData()" class="bg-[#0B1B3D] hover:bg-slate-800 text-white text-[11px] font-black px-3.5 py-2 rounded-xl uppercase shrink-0">🔄 Refresh Data</button>
+            </div>
+
+            <!-- Preset Tanggal Cepat -->
+            <div class="flex flex-wrap items-center gap-2">
+               <span class="text-[10px] font-black text-slate-400 uppercase tracking-wider mr-1">Preset:</span>
+               <button type="button" onclick="setExportDatePreset('today')" class="text-[10px] font-black px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-orange-50 hover:text-[#E65C00] border border-slate-200 text-slate-600 uppercase">Hari Ini</button>
+               <button type="button" onclick="setExportDatePreset('7d')" class="text-[10px] font-black px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-orange-50 hover:text-[#E65C00] border border-slate-200 text-slate-600 uppercase">7 Hari</button>
+               <button type="button" onclick="setExportDatePreset('month')" class="text-[10px] font-black px-3 py-1.5 rounded-lg bg-orange-50 text-[#E65C00] border border-orange-200 uppercase">Bulan Ini</button>
+               <button type="button" onclick="setExportDatePreset('prevmonth')" class="text-[10px] font-black px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-orange-50 hover:text-[#E65C00] border border-slate-200 text-slate-600 uppercase">Bulan Lalu</button>
+               <button type="button" onclick="setExportDatePreset('all')" class="text-[10px] font-black px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-600 uppercase">Semua Tanggal</button>
+            </div>
+
+            <!-- Grid Filter -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+               <div>
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Sumber / Mode Laporan</label>
+                  <select id="exp_mode" onchange="onExportModeChange()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-black text-[#0B1B3D] focus:ring-2 focus:ring-orange-500">
+                     <option value="history">📜 Aktivitas / History Kunjungan</option>
+                     <option value="aktif">📋 Snapshot Penugasan Aktif</option>
+                     <option value="dailylog">📓 Daily Log Kolektor</option>
+                  </select>
+               </div>
+               <div>
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Dari Tanggal</label>
+                  <input type="date" id="exp_from" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+               </div>
+               <div>
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Sampai Tanggal</label>
+                  <input type="date" id="exp_to" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+               </div>
+               <div>
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Client / Bank</label>
+                  <select id="exp_client" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+                     <option value="ALL">Semua Client / Bank</option>
+                  </select>
+               </div>
+
+               <div>
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Kolektor</label>
+                  <select id="exp_kolektor" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+                     <option value="ALL">Semua Kolektor</option>
+                  </select>
+               </div>
+               <div id="exp_wrap_kategori">
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Kategori</label>
+                  <select id="exp_kategori" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+                     <option value="ALL">Semua Kategori</option>
+                     <option value="Baru">Baru (Bulan Ini)</option>
+                     <option value="Perpanjang">Perpanjang</option>
+                     <option value="Sudah Cicil">Sudah Cicil</option>
+                  </select>
+               </div>
+               <div id="exp_wrap_status">
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Status Hasil</label>
+                  <select id="exp_status" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+                     <option value="ALL">Semua Status</option>
+                     <option value="Ditugaskan">Menunggu Dikerjakan</option>
+                     <option value="Janji">Janji Bayar (PTP)</option>
+                     <option value="Sebagian">Bayar Sebagian / Cicil</option>
+                     <option value="Lunas">Lunas / Transfer</option>
+                     <option value="Titip Pesan">Ada Titip Pesan</option>
+                     <option value="Gagal">Gagal / Invalid</option>
+                  </select>
+               </div>
+               <div id="exp_wrap_aksi">
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Jenis Aktivitas (History)</label>
+                  <select id="exp_aksi" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+                     <option value="ALL">Semua Aktivitas</option>
+                     <option value="Laporan Kunjungan">Laporan Kunjungan</option>
+                     <option value="Perpanjang">Perpanjang</option>
+                     <option value="Sudah Cicil">Sudah Cicil</option>
+                     <option value="Pindah Kolektor">Pindah Kolektor</option>
+                     <option value="Tarik Data">Tarik Data</option>
+                  </select>
+               </div>
+               <div id="exp_wrap_dl_sumber" class="hidden">
+                  <label class="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Sumber Daily Log</label>
+                  <select id="exp_dl_sumber" onchange="runExportPreview()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:ring-2 focus:ring-orange-500">
+                     <option value="ALL">Semua Sumber</option>
+                     <option value="manual">Log Manual Kolektor</option>
+                     <option value="otomatis_kunjungan">Otomatis Kunjungan</option>
+                  </select>
+               </div>
+            </div>
+
+            <p id="exp_date_hint" class="text-[10px] font-bold text-slate-400 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2">ℹ️ Mode Aktivitas/History memfilter tanggal berdasarkan waktu kejadian (`created_at`), sehingga riwayat kunjungan lama tetap aman walau data sudah ditarik atau diperpanjang.</p>
+         </div>
+
+         <!-- Kartu Ringkasan -->
+         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+               <p id="exp_lbl_1" class="text-[10px] font-black text-slate-400 uppercase">Total Baris</p>
+               <p id="exp_stat_1" class="text-xl md:text-2xl font-black text-[#0B1B3D] mt-1">0</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+               <p id="exp_lbl_2" class="text-[10px] font-black text-slate-400 uppercase">Nominal Masuk</p>
+               <p id="exp_stat_2" class="text-base md:text-lg font-black text-emerald-600 mt-1 truncate">Rp 0</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+               <p id="exp_lbl_3" class="text-[10px] font-black text-slate-400 uppercase">Lunas / Cicil</p>
+               <p id="exp_stat_3" class="text-xl md:text-2xl font-black text-blue-600 mt-1">0</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+               <p id="exp_lbl_4" class="text-[10px] font-black text-slate-400 uppercase">PTP / Gagal</p>
+               <p id="exp_stat_4" class="text-xl md:text-2xl font-black text-[#E65C00] mt-1">0</p>
+            </div>
+         </div>
+
+         <!-- Banner Alert Performa + Tombol Export -->
+         <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm mb-5 space-y-4">
+            <div id="exp_perf_alert" class="rounded-xl p-3.5 text-xs font-bold border bg-emerald-50 border-emerald-200 text-emerald-800">
+               ✅ Memeriksa volume data...
+            </div>
+
+            <div class="flex flex-col sm:flex-row flex-wrap gap-3 items-start sm:items-center justify-between">
+               <div class="flex flex-col gap-2">
+                  <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                     <input type="checkbox" id="exp_excel_include_dl" checked onchange="runExportPreview()" class="w-4 h-4 accent-green-600 rounded">
+                     <span>Sertakan sheet <b>Daily Log</b> di Excel</span>
+                  </label>
+                  <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                     <input type="checkbox" id="exp_pdf_with_photo" onchange="runExportPreview()" class="w-4 h-4 accent-red-600 rounded">
+                     <span>Sertakan lampiran foto di <b>PDF Rekap</b> (lebih berat di HP)</span>
+                  </label>
+               </div>
+
+               <div class="flex flex-col sm:flex-row gap-2.5 w-full sm:w-auto">
+                  <button type="button" onclick="exportLaporanExcel()" class="w-full sm:w-auto bg-green-600 hover:bg-green-700 text-white text-xs font-black px-5 py-3 rounded-xl shadow-sm active:scale-95 transition-all uppercase tracking-wider">
+                     📊 Export Excel (.xlsx)
+                  </button>
+                  <button type="button" onclick="exportLaporanPDF()" class="w-full sm:w-auto bg-red-600 hover:bg-red-700 text-white text-xs font-black px-5 py-3 rounded-xl shadow-sm active:scale-95 transition-all uppercase tracking-wider">
+                     📄 Export PDF Rekap
+                  </button>
+               </div>
+            </div>
+
+            <p class="text-[10px] font-semibold text-slate-400">
+               Batas aman HP/PC: Excel ≤ 2.000 baris (peringatan &gt; 2.000, keras &gt; 5.000) • PDF tanpa foto ≤ 150 baris (peringatan &gt; 150, keras &gt; 300) • PDF dengan foto ≤ 15 foto (peringatan &gt; 15, keras &gt; 30).
+            </p>
+         </div>
+
+         <!-- Preview Tabel (15 Baris Pertama) -->
+         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="p-4 border-b border-slate-100 flex flex-wrap justify-between items-center gap-2">
+               <h3 class="text-xs font-black text-[#0B1B3D] uppercase tracking-wide">Preview Data (Maks. 15 Baris Pertama)</h3>
+               <span id="exp_preview_meta" class="text-[10px] font-bold text-slate-400">0 data ditemukan</span>
+            </div>
+            <div id="exp_preview_container" class="overflow-x-auto p-3">
+               <p class="text-xs text-slate-400 text-center py-6 font-bold">Memuat preview laporan...</p>
+            </div>
+         </div>
       </div>
 
     </div>
@@ -442,6 +680,153 @@
          </div>
      </div>
   </div>
+
+  <!-- MODAL LUNAS DISKON -->
+  <div id="modal-lunas-diskon" class="fixed inset-0 bg-slate-900/70 z-[130] hidden flex items-center justify-center backdrop-blur-sm px-4">
+      <div class="bg-white w-full max-w-md p-6 rounded-3xl shadow-2xl relative border border-slate-200 modal-enter">
+          <button type="button" onclick="closeDiskonModal()" class="absolute top-4 right-5 text-slate-400 hover:text-red-500 font-bold text-2xl leading-none">&times;</button>
+          <div class="mb-4 pb-3 border-b border-slate-100">
+              <p class="text-[10px] font-black text-emerald-600 uppercase tracking-widest mb-0.5">Penawaran Lunas Diskon</p>
+              <h2 id="diskon_debitur_nama" class="text-sm font-black text-[#0B1B3D] uppercase leading-tight">-</h2>
+              <p id="diskon_debitur_meta" class="text-[11px] font-bold text-slate-500 mt-1">-</p>
+          </div>
+          <form id="formLunasDiskon" class="space-y-4">
+              <input type="hidden" id="diskon_debitur_id">
+              <div>
+                  <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Nominal Lunas Diskon (Rp) - Opsional</label>
+                  <div class="relative">
+                      <span class="absolute inset-y-0 left-0 flex items-center pl-4 text-xs font-black text-slate-500">Rp</span>
+                      <input type="text" id="diskon_nominal" oninput="formatRupiahInputAdmin(this)" placeholder="Cth: 2.500.000" class="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-3 text-sm font-black text-[#0B1B3D] focus:ring-2 focus:ring-emerald-500 outline-none">
+                  </div>
+              </div>
+              <div>
+                  <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Keterangan / Syarat Penawaran untuk Kolektor</label>
+                  <textarea id="diskon_keterangan" rows="3" placeholder="Cth: Lunas diskon khusus berlaku s/d akhir bulan via VA resmi. Denda dihapus." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-semibold focus:ring-2 focus:ring-emerald-500 outline-none"></textarea>
+              </div>
+              <div class="flex flex-col gap-2">
+                  <button type="submit" id="btnSaveDiskon" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs py-3.5 rounded-xl uppercase tracking-wider shadow-sm">💾 Simpan Penawaran Diskon</button>
+                  <button type="button" id="btnClearDiskon" onclick="hapusDiskonModal()" class="hidden w-full bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-bold text-xs py-2.5 rounded-xl uppercase">🗑️ Hapus Keterangan Diskon</button>
+              </div>
+          </form>
+      </div>
+  </div>
+
+  <!-- MODAL KELOLA / UPDATE PENUGASAN -->
+  <div id="modal-kelola-penugasan" class="fixed inset-0 bg-slate-900/70 z-[130] hidden flex items-center justify-center backdrop-blur-sm px-4">
+      <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl relative border border-slate-200 modal-enter max-h-[90vh] flex flex-col">
+          <div class="p-5 border-b border-slate-100 flex justify-between items-start shrink-0">
+              <div>
+                  <p class="text-[10px] font-black text-[#E65C00] uppercase tracking-widest mb-0.5">Update Penugasan Kolektor</p>
+                  <h2 id="kp_debitur_nama" class="text-sm font-black text-[#0B1B3D] uppercase leading-tight">-</h2>
+                  <p id="kp_debitur_meta" class="text-[10px] font-bold text-slate-500 mt-1">-</p>
+              </div>
+              <button type="button" onclick="closeKelolaPenugasan()" class="bg-slate-100 text-slate-500 w-8 h-8 rounded-full font-bold flex items-center justify-center hover:bg-slate-200">&times;</button>
+          </div>
+          <form id="formKelolaPenugasan" class="p-5 overflow-y-auto space-y-4">
+              <input type="hidden" id="kp_penugasan_id">
+              <input type="hidden" id="kp_debitur_id">
+              <div>
+                  <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Pilih Tindakan Admin</label>
+                  <select id="kp_aksi" onchange="toggleKelolaFields()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-black text-[#0B1B3D] focus:ring-2 focus:ring-orange-500 outline-none">
+                      <option value="Perpanjang">🔄 Perpanjang Penugasan di Kolektor</option>
+                      <option value="Sudah Cicil">💸 Tandai Sudah Cicil</option>
+                      <option value="Pindah Kolektor">🔀 Pindah / Tugaskan ke Kolektor Lain</option>
+                      <option value="Tarik Data">↩️ Tarik Data dari Kolektor (Ke Antrean)</option>
+                  </select>
+              </div>
+
+              <div id="kp_wrap_tenggat" class="space-y-3">
+                  <div>
+                      <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Tenggat Waktu Baru / Perpanjang s/d</label>
+                      <input type="date" id="kp_tenggat_baru" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none">
+                  </div>
+                  <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="kp_update_end" class="w-4 h-4 accent-indigo-600 rounded">
+                      <span>Perbarui juga kolom <b>END</b> pada data debitur</span>
+                  </label>
+              </div>
+
+              <div id="kp_wrap_nominal" class="hidden space-y-3">
+                  <div>
+                      <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Nominal Cicilan Masuk (Rp) - Opsional</label>
+                      <div class="relative">
+                          <span class="absolute inset-y-0 left-0 flex items-center pl-4 text-xs font-black text-slate-500">Rp</span>
+                          <input type="text" id="kp_nominal_cicil" oninput="formatRupiahInputAdmin(this)" placeholder="500.000" class="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 py-2.5 text-sm font-black focus:ring-2 focus:ring-blue-500 outline-none">
+                      </div>
+                  </div>
+                  <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="kp_set_status_cicil" checked class="w-4 h-4 accent-blue-600 rounded">
+                      <span>Ubah status tampilan menjadi <b>Bayar Sebagian</b></span>
+                  </label>
+              </div>
+
+              <div id="kp_wrap_kolektor" class="hidden space-y-3">
+                  <div>
+                      <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Pilih Kolektor Baru</label>
+                      <select id="kp_kolektor_baru" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none"></select>
+                  </div>
+                  <div>
+                      <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Kategori di Kolektor Baru</label>
+                      <select id="kp_kategori_baru" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold outline-none">
+                          <option value="Baru">Baru (Mengikuti bulan ini)</option>
+                          <option value="Perpanjang">Perpanjang</option>
+                          <option value="Sudah Cicil">Sudah Cicil</option>
+                      </select>
+                  </div>
+              </div>
+
+              <div id="kp_wrap_reset">
+                  <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input type="checkbox" id="kp_reset_status" checked class="w-4 h-4 accent-[#E65C00] rounded">
+                      <span>Reset status ke <b>Ditugaskan</b> agar bisa dikerjakan ulang (history lama tetap aman)</span>
+                  </label>
+              </div>
+
+              <div id="kp_wrap_tarik_warn" class="hidden bg-red-50 border border-red-200 rounded-xl p-3 text-[11px] font-semibold text-red-700 leading-relaxed">
+                  ⚠️ Debitur akan dicabut dari kolektor ini dan kembali ke <b>Menunggu Penugasan (Antrean)</b>. Seluruh riwayat kunjungan & foto kolektor sebelumnya tetap tersimpan di History.
+              </div>
+
+              <div>
+                  <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Catatan Admin (tampil ke kolektor / tersimpan di History)</label>
+                  <textarea id="kp_catatan" rows="2" placeholder="Tulis arahan atau alasan update..." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-semibold outline-none focus:ring-2 focus:ring-orange-500"></textarea>
+              </div>
+
+              <button type="submit" id="btnSubmitKelola" class="w-full bg-[#0B1B3D] hover:bg-slate-800 text-white font-black text-xs py-3.5 rounded-xl uppercase tracking-wider shadow-sm">✅ Terapkan Perubahan</button>
+          </form>
+      </div>
+  </div>
+
+  <!-- MODAL HISTORY DEBITUR -->
+  <div id="modal-history-debitur" class="fixed inset-0 bg-slate-900/70 z-[130] hidden flex items-center justify-center backdrop-blur-sm px-4">
+      <div class="bg-white w-full max-w-lg p-6 rounded-3xl shadow-2xl relative border border-slate-200 modal-enter flex flex-col max-h-[85vh]">
+          <div class="flex justify-between items-start mb-4 pb-3 border-b border-slate-100 shrink-0">
+              <div>
+                  <p class="text-[10px] font-black text-blue-600 uppercase tracking-widest">Riwayat Pengerjaan & Penugasan</p>
+                  <h2 id="hist_debitur_nama" class="text-sm font-black text-[#0B1B3D] uppercase mt-0.5">-</h2>
+                  <p id="hist_debitur_meta" class="text-[10px] font-bold text-slate-500 mt-0.5">-</p>
+              </div>
+              <button type="button" onclick="closeHistoryDebitur()" class="bg-slate-100 text-slate-500 w-8 h-8 rounded-full font-bold flex items-center justify-center hover:bg-red-100 hover:text-red-500">&times;</button>
+          </div>
+          <div id="hist_timeline_content" class="overflow-y-auto space-y-3 flex-1 pr-1"></div>
+          <div class="pt-3 mt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <label class="flex items-center gap-2 text-[11px] font-bold text-slate-600 cursor-pointer">
+                  <input type="checkbox" id="hist_pdf_with_photo" checked class="w-4 h-4 accent-[#E65C00] rounded">
+                  <span>Sertakan foto bukti</span>
+              </label>
+              <button type="button" id="btnExportDebiturPdf" onclick="exportDebiturPDF()" class="bg-red-600 hover:bg-red-700 text-white text-[11px] font-black px-4 py-2.5 rounded-xl uppercase tracking-wider shadow-sm active:scale-95 transition-all">📄 Export PDF Debitur</button>
+          </div>
+      </div>
+  </div>
+
+  <!-- MODAL PREVIEW FOTO -->
+  <div id="modal-foto-preview" class="fixed inset-0 bg-slate-900/80 z-[140] hidden flex items-center justify-center backdrop-blur-sm px-4" onclick="closeFotoPreview()">
+      <div class="bg-white p-3 rounded-2xl max-w-md w-full shadow-2xl relative" onclick="event.stopPropagation()">
+          <button type="button" onclick="closeFotoPreview()" class="absolute top-2 right-2 bg-slate-900/70 text-white w-8 h-8 rounded-full font-bold">&times;</button>
+          <p id="foto_preview_caption" class="text-[11px] font-bold text-slate-600 mb-2 pr-8 truncate">Bukti Foto</p>
+          <img id="foto_preview_img" src="" class="w-full max-h-[75vh] object-contain rounded-xl bg-slate-100">
+      </div>
+  </div>
+
 
   <!-- SCRIPT UNHIDE PASSWORD DI FORM KOLEKTOR -->
   <script>

@@ -43,6 +43,7 @@ let histCurrentPage = 1;
 const histPerPage = 20;
 let historyTableReady = true;
 let dailyLogsTableReady = true;
+let currentHistoryDebiturId = null;
 
 
 // Cek Sesi Login
@@ -1220,6 +1221,8 @@ async function fetchAllData() {
         renderAntreanTab();
         populateDailyLogDropdowns();
         runDailyLogFilter();
+        populateExportDropdowns();
+        runExportPreview();
 
     } catch (err) {
         alert("Gagal sinkronisasi data: " + err.message);
@@ -2125,6 +2128,7 @@ document.getElementById('formKelolaPenugasan')?.addEventListener('submit', async
 
 // --- MODAL HISTORY DEBITUR ---
 window.openHistoryDebitur = function(debiturId) {
+    currentHistoryDebiturId = String(debiturId);
     const dbt = debiturById.get(String(debiturId)) || { name: 'Debitur', client: '-', debitur: {} };
     const rows = historyByDebiturId.get(String(debiturId)) || [];
 
@@ -3132,3 +3136,1244 @@ document.getElementById('formUploadExcel')?.addEventListener('submit', async (e)
     }
   }
 });
+
+// =========================================
+// TAB 7: PUSAT LAPORAN, EXPORT EXCEL / PDF & PDF PER DEBITUR
+// =========================================
+const EXPORT_LIMITS = {
+    excelWarn: 2000,
+    excelDanger: 5000,
+    pdfWarn: 150,
+    pdfDanger: 300,
+    photoWarn: 15,
+    photoDanger: 30,
+    debtorPhotoWarn: 20
+};
+
+let exportDateInitialized = false;
+
+function toLocalDateKey(val) {
+    if (!val) return '';
+    const s = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const dt = new Date(s);
+    if (!isNaN(dt.getTime())) return getLocalISODate(dt);
+    const iso = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return iso ? iso[1] : '';
+}
+
+function safeExcelVal(val) {
+    if (val === null || val === undefined) return '';
+    if (typeof val === 'number') return Number.isFinite(val) ? val : '';
+    const s = String(val);
+    return s.length > 32000 ? s.slice(0, 32000) + '...(terpotong)' : s;
+}
+
+function slugFile(val) {
+    return String(val || 'all')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 28) || 'all';
+}
+
+function splitCatatanAndTitipPesan(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return { catatan: '', titipPesan: '' };
+    const lines = text.split(/\r?\n/);
+    const titipParts = [];
+    const noteParts = [];
+    for (const line of lines) {
+        const m = line.match(/^\s*\[Titip\s+Pesan\]\s*:\s*(.*)$/i);
+        if (m) {
+            if (m[1] && m[1].trim()) titipParts.push(m[1].trim());
+        } else {
+            noteParts.push(line);
+        }
+    }
+    if (titipParts.length === 0) {
+        const inlineMatch = text.match(/\[Titip\s+Pesan\]\s*:\s*(.+)$/i);
+        if (inlineMatch) {
+            return {
+                catatan: text.slice(0, inlineMatch.index).trim(),
+                titipPesan: inlineMatch[1].trim()
+            };
+        }
+    }
+    return {
+        catatan: noteParts.join('\n').trim(),
+        titipPesan: titipParts.join(' | ').trim()
+    };
+}
+
+function formatDiskonShort(db) {
+    if (!hasLunasDiskon(db)) return '';
+    const parts = [];
+    if (db.lunas_diskon_nominal !== null && db.lunas_diskon_nominal !== undefined && Number(db.lunas_diskon_nominal) > 0) {
+        parts.push(formatRupiahDisplay(db.lunas_diskon_nominal));
+    }
+    if (db.lunas_diskon_keterangan) parts.push(String(db.lunas_diskon_keterangan).trim());
+    return parts.join(' - ');
+}
+
+function isStatusLunas(s) { return String(s || '').toLowerCase().includes('lunas'); }
+function isStatusCicil(s) { const l = String(s || '').toLowerCase(); return l.includes('sebagian') || l.includes('cicil'); }
+function isStatusPtp(s) { const l = String(s || '').toLowerCase(); return l.includes('janji') || l.includes('ptp'); }
+function isStatusGagal(s) {
+    const l = String(s || '').toLowerCase();
+    return l.includes('kosong') || l.includes('menolak') || l.includes('palsu') || l.includes('invalid') || l.includes('gagal');
+}
+function isStatusTitip(s) { return String(s || '').toLowerCase().includes('titip'); }
+function isStatusMenunggu(s) { const l = String(s || '').trim().toLowerCase(); return !l || l === 'ditugaskan'; }
+
+function setExportLoading(show, text = 'Menyiapkan export...') {
+    const loadingUI = document.getElementById('global-loading');
+    const txtEl = document.getElementById('loading-text');
+    if (show) {
+        if (txtEl) txtEl.innerText = text;
+        if (loadingUI) loadingUI.classList.remove('hidden');
+    } else {
+        if (loadingUI) loadingUI.classList.add('hidden');
+        if (txtEl) txtEl.innerText = 'Sinkronisasi Database...';
+    }
+}
+
+window.setExportDatePreset = function(preset) {
+    const fromEl = document.getElementById('exp_from');
+    const toEl = document.getElementById('exp_to');
+    if (!fromEl || !toEl) return;
+    const now = new Date();
+    const today = getLocalISODate(now);
+
+    if (preset === 'today') {
+        fromEl.value = today;
+        toEl.value = today;
+    } else if (preset === '7d') {
+        const d7 = new Date(now);
+        d7.setDate(d7.getDate() - 6);
+        fromEl.value = getLocalISODate(d7);
+        toEl.value = today;
+    } else if (preset === 'month') {
+        fromEl.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+        toEl.value = today;
+    } else if (preset === 'prevmonth') {
+        const startPrev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const endPrev = new Date(now.getFullYear(), now.getMonth(), 0);
+        fromEl.value = getLocalISODate(startPrev);
+        toEl.value = getLocalISODate(endPrev);
+    } else {
+        fromEl.value = '';
+        toEl.value = '';
+    }
+    runExportPreview();
+};
+
+function populateExportDropdowns() {
+    const selClient = document.getElementById('exp_client');
+    if (selClient) {
+        const prev = selClient.value || 'ALL';
+        const clientSet = new Set();
+        globalDebitur.forEach(d => { if (d.client && d.client !== '-') clientSet.add(String(d.client).trim()); });
+        globalHistory.forEach(h => { if (h.client && h.client !== '-') clientSet.add(String(h.client).trim()); });
+        globalDailyLogs.forEach(l => { if (l.client && l.client !== '-') clientSet.add(String(l.client).trim()); });
+        const clients = Array.from(clientSet).sort((a, b) => a.localeCompare(b));
+        selClient.innerHTML = '<option value="ALL">Semua Client / Bank</option>' +
+            clients.map(c => `<option value="${escapeAttr(c)}">${escapeHtmlText(c)}</option>`).join('');
+        if (prev === 'ALL' || clients.includes(prev)) selClient.value = prev;
+    }
+
+    const selKol = document.getElementById('exp_kolektor');
+    if (selKol) {
+        const prev = selKol.value || 'ALL';
+        selKol.innerHTML = '<option value="ALL">Semua Kolektor</option>' +
+            globalCollectors.map(c => `<option value="${escapeAttr(c.id)}">${escapeHtmlText(c.name)}</option>`).join('');
+        if (prev === 'ALL' || globalCollectors.some(c => String(c.id) === String(prev))) selKol.value = prev;
+    }
+
+    if (!exportDateInitialized) {
+        exportDateInitialized = true;
+        setExportDatePreset('month');
+    }
+}
+
+window.onExportModeChange = function() {
+    const mode = document.getElementById('exp_mode')?.value || 'history';
+    document.getElementById('exp_wrap_kategori')?.classList.toggle('hidden', mode === 'dailylog');
+    document.getElementById('exp_wrap_status')?.classList.toggle('hidden', mode === 'dailylog');
+    document.getElementById('exp_wrap_aksi')?.classList.toggle('hidden', mode !== 'history');
+    document.getElementById('exp_wrap_dl_sumber')?.classList.toggle('hidden', mode !== 'dailylog');
+
+    const hintEl = document.getElementById('exp_date_hint');
+    if (hintEl) {
+        if (mode === 'history') {
+            hintEl.innerText = 'ℹ️ Mode Aktivitas / History memfilter tanggal berdasarkan waktu kejadian (created_at), sehingga riwayat kunjungan lama tetap aman walau data sudah ditarik atau diperpanjang.';
+        } else if (mode === 'aktif') {
+            hintEl.innerText = 'ℹ️ Mode Snapshot Aktif memfilter tanggal berdasarkan update/penugasan terakhir. Klik "Semua Tanggal" bila ingin melihat seluruh akun yang saat ini aktif di kolektor.';
+        } else {
+            hintEl.innerText = 'ℹ️ Mode Daily Log memfilter tanggal berdasarkan tanggal log harian kolektor (manual & otomatis kunjungan).';
+        }
+    }
+    runExportPreview();
+};
+
+function getExportFilters() {
+    return {
+        mode: document.getElementById('exp_mode')?.value || 'history',
+        from: document.getElementById('exp_from')?.value || '',
+        to: document.getElementById('exp_to')?.value || '',
+        client: document.getElementById('exp_client')?.value || 'ALL',
+        kolektor: document.getElementById('exp_kolektor')?.value || 'ALL',
+        kategori: document.getElementById('exp_kategori')?.value || 'ALL',
+        status: document.getElementById('exp_status')?.value || 'ALL',
+        aksi: document.getElementById('exp_aksi')?.value || 'ALL',
+        dlSumber: document.getElementById('exp_dl_sumber')?.value || 'ALL',
+        includeDlSheet: Boolean(document.getElementById('exp_excel_include_dl')?.checked),
+        pdfWithPhoto: Boolean(document.getElementById('exp_pdf_with_photo')?.checked)
+    };
+}
+
+function getExportFilterSubtitle(filters) {
+    const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
+    const periodTxt = (filters.from || filters.to)
+        ? `${filters.from ? formatDateIndoShort(filters.from) : 'Awal'} s/d ${filters.to ? formatDateIndoShort(filters.to) : 'Sekarang'}`
+        : 'Semua Tanggal';
+    const parts = [
+        `Periode: ${periodTxt}`,
+        `Client: ${filters.client === 'ALL' ? 'Semua' : filters.client}`,
+        `Kolektor: ${colObj ? colObj.name : 'Semua'}`
+    ];
+    if (filters.mode !== 'dailylog') {
+        if (filters.kategori !== 'ALL') parts.push(`Kategori: ${filters.kategori}`);
+        if (filters.status !== 'ALL') parts.push(`Status: ${filters.status}`);
+    }
+    if (filters.mode === 'history' && filters.aksi !== 'ALL') parts.push(`Aksi: ${filters.aksi}`);
+    if (filters.mode === 'dailylog' && filters.dlSumber !== 'ALL') parts.push(`Sumber: ${filters.dlSumber}`);
+    return parts.join(' | ');
+}
+
+function getFilteredDailyLogs(filters) {
+    if (!dailyLogsTableReady) return [];
+    return globalDailyLogs.filter(l => {
+        const dtKey = toLocalDateKey(l.tanggal) || toLocalDateKey(l.created_at);
+        if (filters.from && (!dtKey || dtKey < filters.from)) return false;
+        if (filters.to && (!dtKey || dtKey > filters.to)) return false;
+        if (filters.kolektor !== 'ALL' && String(l.collector_id || '') !== String(filters.kolektor)) return false;
+        if (filters.client !== 'ALL' && String(l.client || '').trim() !== filters.client) return false;
+        if (filters.mode === 'dailylog' && filters.dlSumber !== 'ALL' && String(l.sumber || 'manual') !== filters.dlSumber) return false;
+        return true;
+    }).map(l => {
+        const split = splitCatatanAndTitipPesan(l.catatan);
+        return {
+            tanggalKey: toLocalDateKey(l.tanggal) || toLocalDateKey(l.created_at),
+            waktuTampil: l.waktu_log || formatDateTimeIndo(l.created_at),
+            collectorId: String(l.collector_id || ''),
+            collectorName: l.collector_name || 'Collector',
+            sumber: l.sumber || 'manual',
+            jenisAktivitas: l.jenis_aktivitas || '-',
+            lokasiArea: l.lokasi_area || '',
+            debiturId: l.debitur_id ? String(l.debitur_id) : '',
+            debiturName: l.debitur_nama || '',
+            client: l.client || '',
+            status: l.status_hasil || '',
+            titipPesan: split.titipPesan,
+            catatan: split.catatan,
+            fotoUrl: l.foto_url || ''
+        };
+    });
+}
+
+function getExportDataset(filters) {
+    const invalidDateRange = Boolean(filters.from && filters.to && filters.from > filters.to);
+    if (invalidDateRange) {
+        return { invalidDateRange: true, tableReady: true, rows: [], extraDailyLogs: [], uniquePhotoUrls: [] };
+    }
+
+    if (filters.mode === 'dailylog') {
+        const dlRows = getFilteredDailyLogs(filters);
+        const photos = Array.from(new Set(dlRows.map(r => r.fotoUrl).filter(Boolean)));
+        return { invalidDateRange: false, tableReady: dailyLogsTableReady, rows: dlRows, extraDailyLogs: [], uniquePhotoUrls: photos };
+    }
+
+    const activeByDeb = new Map();
+    for (const p of globalPenugasan) activeByDeb.set(String(p.debitur_id), p);
+
+    const now = new Date();
+    let rows = [];
+
+    if (filters.mode === 'history') {
+        if (!historyTableReady) {
+            return { invalidDateRange: false, tableReady: false, rows: [], extraDailyLogs: getFilteredDailyLogs(filters), uniquePhotoUrls: [] };
+        }
+        rows = globalHistory.filter(h => {
+            const dtKey = toLocalDateKey(h.created_at);
+            if (filters.from && (!dtKey || dtKey < filters.from)) return false;
+            if (filters.to && (!dtKey || dtKey > filters.to)) return false;
+            if (filters.kolektor !== 'ALL' && String(h.collector_id || '') !== String(filters.kolektor)) return false;
+            const dbt = debiturById.get(String(h.debitur_id));
+            const rowClient = String(h.client || (dbt ? dbt.client : '') || '').trim();
+            if (filters.client !== 'ALL' && rowClient !== filters.client) return false;
+            if (filters.aksi !== 'ALL' && String(h.aksi || '') !== filters.aksi) return false;
+
+            const activeTask = activeByDeb.get(String(h.debitur_id));
+            let rowKat = 'Reguler';
+            if (h.aksi === 'Perpanjang') rowKat = 'Perpanjang';
+            else if (h.aksi === 'Sudah Cicil' || isStatusCicil(h.status_hasil)) rowKat = 'Sudah Cicil';
+            else if (activeTask && isTaskNewThisMonth(activeTask)) rowKat = 'Baru';
+            else {
+                const hd = new Date(h.created_at);
+                if (!isNaN(hd.getTime()) && hd.getFullYear() === now.getFullYear() && hd.getMonth() === now.getMonth()) rowKat = 'Baru';
+            }
+            if (filters.kategori !== 'ALL' && rowKat !== filters.kategori) return false;
+
+            if (filters.status !== 'ALL') {
+                const st = h.status_hasil || '';
+                const split = splitCatatanAndTitipPesan(h.catatan);
+                if (filters.status === 'Ditugaskan' && !isStatusMenunggu(st)) return false;
+                else if (filters.status === 'Janji' && !isStatusPtp(st)) return false;
+                else if (filters.status === 'Sebagian' && !isStatusCicil(st)) return false;
+                else if (filters.status === 'Lunas' && !isStatusLunas(st)) return false;
+                else if (filters.status === 'Titip Pesan' && !(isStatusTitip(st) || split.titipPesan)) return false;
+                else if (filters.status === 'Gagal' && !isStatusGagal(st)) return false;
+            }
+            return true;
+        }).map(h => {
+            const dbt = debiturById.get(String(h.debitur_id));
+            const activeTask = activeByDeb.get(String(h.debitur_id));
+            const split = splitCatatanAndTitipPesan(h.catatan);
+            let rowKat = 'Reguler';
+            if (h.aksi === 'Perpanjang') rowKat = 'Perpanjang';
+            else if (h.aksi === 'Sudah Cicil' || isStatusCicil(h.status_hasil)) rowKat = 'Sudah Cicil';
+            else if (activeTask && isTaskNewThisMonth(activeTask)) rowKat = 'Baru';
+            else {
+                const hd = new Date(h.created_at);
+                if (!isNaN(hd.getTime()) && hd.getFullYear() === now.getFullYear() && hd.getMonth() === now.getMonth()) rowKat = 'Baru';
+            }
+            return {
+                tanggalKey: toLocalDateKey(h.created_at),
+                waktuTampil: h.waktu_eksekusi || formatDateTimeIndo(h.created_at),
+                collectorId: String(h.collector_id || ''),
+                collectorName: h.collector_name || 'Tanpa Nama',
+                client: h.client || (dbt ? dbt.client : '-'),
+                debiturId: String(h.debitur_id || ''),
+                debiturName: h.debitur_nama || (dbt ? dbt.name : 'Debitur'),
+                userIdCard: dbt ? (dbt.user_id_card || dbt.nik || '-') : '-',
+                debiturIdLabel: dbt ? (dbt.debitur_id_label || '-') : '-',
+                osAmount: dbt && dbt.outstanding_amount !== null && dbt.outstanding_amount !== undefined ? dbt.outstanding_amount : null,
+                diskonText: dbt ? formatDiskonShort(dbt) : '',
+                kategori: rowKat,
+                aksi: h.aksi || '-',
+                status: h.status_hasil || '-',
+                tglJanji: h.tanggal_janji_bayar || '',
+                tenggatBaru: h.tenggat_baru ? formatDateIndoShort(h.tenggat_baru) : '',
+                nominal: (h.nominal_bayar !== null && h.nominal_bayar !== undefined && h.nominal_bayar !== '') ? Number(h.nominal_bayar) : null,
+                titipPesan: split.titipPesan,
+                catatan: split.catatan,
+                catatanAdmin: '',
+                fotoUrl: h.foto_url || '',
+                aktorRole: h.aktor_role || '-',
+                aktorName: h.aktor_name || '-'
+            };
+        });
+    } else {
+        rows = globalPenugasan.filter(p => {
+            const dtKey = toLocalDateKey(p.updated_at || p.created_at);
+            if (filters.from && (!dtKey || dtKey < filters.from)) return false;
+            if (filters.to && (!dtKey || dtKey > filters.to)) return false;
+            if (filters.kolektor !== 'ALL' && String(p.collector_id || '') !== String(filters.kolektor)) return false;
+            const dbt = debiturById.get(String(p.debitur_id));
+            const rowClient = String(dbt ? (dbt.client || '') : '').trim();
+            if (filters.client !== 'ALL' && rowClient !== filters.client) return false;
+
+            const pKatRaw = String(p.kategori_penugasan || '').toLowerCase();
+            let rowKat = 'Reguler';
+            if (pKatRaw === 'sudah cicil' || isStatusCicil(p.status)) rowKat = 'Sudah Cicil';
+            else if (pKatRaw === 'perpanjang') rowKat = 'Perpanjang';
+            else if (isTaskNewThisMonth(p)) rowKat = 'Baru';
+            if (filters.kategori !== 'ALL' && rowKat !== filters.kategori) return false;
+
+            if (filters.status !== 'ALL') {
+                const st = p.status || 'Ditugaskan';
+                const split = splitCatatanAndTitipPesan(p.catatan_lapangan);
+                if (filters.status === 'Ditugaskan' && !isStatusMenunggu(st)) return false;
+                else if (filters.status === 'Janji' && !isStatusPtp(st)) return false;
+                else if (filters.status === 'Sebagian' && !isStatusCicil(st)) return false;
+                else if (filters.status === 'Lunas' && !isStatusLunas(st)) return false;
+                else if (filters.status === 'Titip Pesan' && !(isStatusTitip(st) || split.titipPesan)) return false;
+                else if (filters.status === 'Gagal' && !isStatusGagal(st)) return false;
+            }
+            return true;
+        }).sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at))
+        .map(p => {
+            const dbt = debiturById.get(String(p.debitur_id));
+            const col = collectorById.get(String(p.collector_id));
+            const split = splitCatatanAndTitipPesan(p.catatan_lapangan);
+            const pKatRaw = String(p.kategori_penugasan || '').toLowerCase();
+            let rowKat = 'Reguler';
+            if (pKatRaw === 'sudah cicil' || isStatusCicil(p.status)) rowKat = 'Sudah Cicil';
+            else if (pKatRaw === 'perpanjang') rowKat = 'Perpanjang';
+            else if (isTaskNewThisMonth(p)) rowKat = 'Baru';
+
+            return {
+                tanggalKey: toLocalDateKey(p.updated_at || p.created_at),
+                waktuTampil: p.waktu_eksekusi || formatDateTimeIndo(p.updated_at || p.created_at),
+                collectorId: String(p.collector_id || ''),
+                collectorName: col ? col.name : 'Kolektor Dihapus',
+                client: dbt ? (dbt.client || '-') : '-',
+                debiturId: String(p.debitur_id || ''),
+                debiturName: dbt ? dbt.name : 'Data Dihapus',
+                userIdCard: dbt ? (dbt.user_id_card || dbt.nik || '-') : '-',
+                debiturIdLabel: dbt ? (dbt.debitur_id_label || '-') : '-',
+                osAmount: dbt && dbt.outstanding_amount !== null && dbt.outstanding_amount !== undefined ? dbt.outstanding_amount : null,
+                diskonText: dbt ? formatDiskonShort(dbt) : '',
+                kategori: rowKat,
+                aksi: 'Snapshot Aktif',
+                status: p.status || 'Ditugaskan',
+                tglJanji: p.tanggal_janji_bayar || '',
+                tenggatBaru: p.tenggat_waktu ? formatDateIndoShort(p.tenggat_waktu) : '',
+                nominal: (p.nominal_bayar !== null && p.nominal_bayar !== undefined && p.nominal_bayar !== '') ? Number(p.nominal_bayar) : null,
+                titipPesan: split.titipPesan,
+                catatan: split.catatan,
+                catatanAdmin: p.catatan_admin || '',
+                fotoUrl: p.foto_url || '',
+                aktorRole: '-',
+                aktorName: '-'
+            };
+        });
+    }
+
+    const extraDailyLogs = filters.includeDlSheet ? getFilteredDailyLogs(filters) : [];
+    const photos = Array.from(new Set(rows.map(r => r.fotoUrl).filter(Boolean)));
+    return { invalidDateRange: false, tableReady: true, rows, extraDailyLogs, uniquePhotoUrls: photos };
+}
+
+function buildCollectorKpi(rows, mode) {
+    const map = new Map();
+    const totals = {
+        total: 0,
+        kunjungan: 0,
+        menunggu: 0,
+        ptp: 0,
+        cicil: 0,
+        lunas: 0,
+        titip: 0,
+        gagal: 0,
+        nominalMasuk: 0,
+        nominalPtp: 0,
+        manual: 0,
+        auto: 0,
+        foto: 0
+    };
+
+    for (const r of rows) {
+        const key = r.collectorName || 'Tanpa Nama';
+        if (!map.has(key)) {
+            map.set(key, {
+                name: key,
+                total: 0,
+                kunjungan: 0,
+                menunggu: 0,
+                ptp: 0,
+                cicil: 0,
+                lunas: 0,
+                titip: 0,
+                gagal: 0,
+                nominalMasuk: 0,
+                nominalPtp: 0,
+                manual: 0,
+                auto: 0,
+                foto: 0
+            });
+        }
+        const st = map.get(key);
+        st.total++; totals.total++;
+        if (r.fotoUrl) { st.foto++; totals.foto++; }
+
+        if (mode === 'dailylog') {
+            if (r.sumber === 'otomatis_kunjungan') { st.auto++; totals.auto++; }
+            else { st.manual++; totals.manual++; }
+            continue;
+        }
+
+        const isVisit = mode === 'history' ? r.aksi === 'Laporan Kunjungan' : !isStatusMenunggu(r.status);
+        if (isVisit) { st.kunjungan++; totals.kunjungan++; }
+        if (mode === 'aktif' && isStatusMenunggu(r.status)) { st.menunggu++; totals.menunggu++; }
+        if (isStatusLunas(r.status)) {
+            st.lunas++; totals.lunas++;
+            if (Number.isFinite(r.nominal)) { st.nominalMasuk += r.nominal; totals.nominalMasuk += r.nominal; }
+        } else if (isStatusCicil(r.status)) {
+            st.cicil++; totals.cicil++;
+            if (Number.isFinite(r.nominal)) { st.nominalMasuk += r.nominal; totals.nominalMasuk += r.nominal; }
+        } else if (isStatusPtp(r.status)) {
+            st.ptp++; totals.ptp++;
+            if (Number.isFinite(r.nominal)) { st.nominalPtp += r.nominal; totals.nominalPtp += r.nominal; }
+        } else if (isStatusGagal(r.status)) {
+            st.gagal++; totals.gagal++;
+        }
+        if (isStatusTitip(r.status) || r.titipPesan) { st.titip++; totals.titip++; }
+    }
+
+    const kpiList = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return { kpiList, totals };
+}
+
+function updateExportPerfBanner(dataset, filters) {
+    const el = document.getElementById('exp_perf_alert');
+    if (!el) return;
+    if (dataset.invalidDateRange) {
+        el.className = 'rounded-xl p-3.5 text-xs font-bold border bg-red-50 border-red-200 text-red-700';
+        el.innerText = '❌ Rentang tanggal tidak valid: "Dari Tanggal" tidak boleh lebih besar dari "Sampai Tanggal".';
+        return;
+    }
+    if (!dataset.tableReady) {
+        el.className = 'rounded-xl p-3.5 text-xs font-bold border bg-amber-50 border-amber-200 text-amber-800';
+        el.innerText = '⚠️ Tabel sumber untuk mode ini belum dibuat di Supabase.';
+        return;
+    }
+
+    const primaryCount = dataset.rows.length;
+    const excelTotal = primaryCount + (filters.includeDlSheet ? dataset.extraDailyLogs.length : 0);
+    const photoCount = dataset.uniquePhotoUrls.length;
+
+    const dangerNotes = [];
+    const warnNotes = [];
+
+    if (excelTotal > EXPORT_LIMITS.excelDanger) dangerNotes.push(`Excel ${excelTotal.toLocaleString('id-ID')} baris (rawan lag/freeze)`);
+    else if (excelTotal > EXPORT_LIMITS.excelWarn) warnNotes.push(`Excel ${excelTotal.toLocaleString('id-ID')} baris (agak lambat)`);
+
+    if (primaryCount > EXPORT_LIMITS.pdfDanger) dangerNotes.push(`PDF ${primaryCount.toLocaleString('id-ID')} baris (rawan hang / halaman terpotong)`);
+    else if (primaryCount > EXPORT_LIMITS.pdfWarn) warnNotes.push(`PDF ${primaryCount.toLocaleString('id-ID')} baris (banyak halaman, agak lama)`);
+
+    if (filters.pdfWithPhoto) {
+        if (photoCount > EXPORT_LIMITS.photoDanger) dangerNotes.push(`PDF dengan ${photoCount} foto (rawan timeout / crash di HP)`);
+        else if (photoCount > EXPORT_LIMITS.photoWarn) warnNotes.push(`PDF dengan ${photoCount} foto (download foto butuh waktu)`);
+    }
+
+    if (dangerNotes.length > 0) {
+        el.className = 'rounded-xl p-3.5 text-xs font-bold border bg-red-50 border-red-200 text-red-700';
+        el.innerText = `🛑 PERINGATAN LAG / HANG: ${dangerNotes.join(' • ')}. Disarankan persempit tanggal, filter Client/Kolektor, matikan foto di PDF, atau gunakan Excel.`;
+    } else if (warnNotes.length > 0) {
+        el.className = 'rounded-xl p-3.5 text-xs font-bold border bg-amber-50 border-amber-200 text-amber-800';
+        el.innerText = `⚠️ Data cukup besar: ${warnNotes.join(' • ')}. Export tetap bisa dijalankan tapi mungkin perlu menunggu beberapa detik.`;
+    } else if (primaryCount === 0 && excelTotal === 0) {
+        el.className = 'rounded-xl p-3.5 text-xs font-bold border bg-slate-50 border-slate-200 text-slate-500';
+        el.innerText = 'ℹ️ Belum ada data pada filter yang dipilih. Ubah rentang tanggal atau pilih "Semua Tanggal".';
+    } else {
+        el.className = 'rounded-xl p-3.5 text-xs font-bold border bg-emerald-50 border-emerald-200 text-emerald-800';
+        el.innerText = `✅ Aman & ringan: ${primaryCount.toLocaleString('id-ID')} baris utama${filters.mode !== 'dailylog' && filters.includeDlSheet ? ` (+${dataset.extraDailyLogs.length.toLocaleString('id-ID')} Daily Log di Excel)` : ''}${filters.pdfWithPhoto ? ` • ${photoCount} foto unik akan di-embed ke PDF` : ''}.`;
+    }
+}
+
+window.runExportPreview = function() {
+    const filters = getExportFilters();
+    const dataset = getExportDataset(filters);
+    const { totals } = buildCollectorKpi(dataset.rows, filters.mode);
+
+    updateExportPerfBanner(dataset, filters);
+
+    if (filters.mode === 'dailylog') {
+        document.getElementById('exp_lbl_1').innerText = 'Total Daily Log';
+        document.getElementById('exp_stat_1').innerText = totals.total.toLocaleString('id-ID');
+        document.getElementById('exp_lbl_2').innerText = 'Log Manual';
+        document.getElementById('exp_stat_2').innerText = totals.manual.toLocaleString('id-ID');
+        document.getElementById('exp_lbl_3').innerText = 'Otomatis Kunjungan';
+        document.getElementById('exp_stat_3').innerText = totals.auto.toLocaleString('id-ID');
+        document.getElementById('exp_lbl_4').innerText = 'Ada Foto';
+        document.getElementById('exp_stat_4').innerText = totals.foto.toLocaleString('id-ID');
+    } else {
+        document.getElementById('exp_lbl_1').innerText = 'Total Baris';
+        document.getElementById('exp_stat_1').innerText = totals.total.toLocaleString('id-ID');
+        document.getElementById('exp_lbl_2').innerText = 'Nominal Masuk';
+        document.getElementById('exp_stat_2').innerText = formatRupiahDisplay(totals.nominalMasuk);
+        document.getElementById('exp_lbl_3').innerText = 'Lunas / Cicil';
+        document.getElementById('exp_stat_3').innerText = `${totals.lunas} / ${totals.cicil}`;
+        document.getElementById('exp_lbl_4').innerText = 'PTP / Gagal';
+        document.getElementById('exp_stat_4').innerText = `${totals.ptp} / ${totals.gagal}`;
+    }
+
+    const metaEl = document.getElementById('exp_preview_meta');
+    if (metaEl) metaEl.innerText = `${dataset.rows.length.toLocaleString('id-ID')} data ditemukan`;
+
+    const container = document.getElementById('exp_preview_container');
+    if (!container) return;
+
+    if (dataset.invalidDateRange || !dataset.tableReady || dataset.rows.length === 0) {
+        container.innerHTML = `<p class="text-xs text-slate-400 text-center py-6 font-bold">${dataset.invalidDateRange ? 'Rentang tanggal tidak valid.' : (!dataset.tableReady ? 'Tabel belum siap di Supabase.' : 'Tidak ada data untuk filter ini.')}</p>`;
+        return;
+    }
+
+    const sample = dataset.rows.slice(0, 15);
+    if (filters.mode === 'dailylog') {
+        container.innerHTML = `<table class="w-full text-left border-collapse min-w-[680px]">
+            <thead><tr class="bg-slate-50 text-[10px] font-black text-slate-500 uppercase border-b border-slate-200">
+                <th class="p-2.5">Tanggal / Waktu</th><th class="p-2.5">Kolektor</th><th class="p-2.5">Sumber</th><th class="p-2.5">Debitur / Klien</th><th class="p-2.5">Titip Pesan & Catatan</th><th class="p-2.5">Foto</th>
+            </tr></thead>
+            <tbody class="divide-y divide-slate-100 text-[11px]">
+                ${sample.map(r => `<tr>
+                    <td class="p-2.5 font-bold text-slate-600 whitespace-nowrap">${escapeHtmlText(r.waktuTampil)}</td>
+                    <td class="p-2.5 font-black text-[#0B1B3D]">${escapeHtmlText(r.collectorName)}</td>
+                    <td class="p-2.5"><span class="px-2 py-0.5 rounded text-[9px] font-black border ${r.sumber === 'otomatis_kunjungan' ? 'bg-orange-50 text-[#E65C00] border-orange-200' : 'bg-blue-50 text-blue-700 border-blue-200'}">${escapeHtmlText(r.jenisAktivitas)}</span></td>
+                    <td class="p-2.5 text-slate-600 font-semibold">${r.debiturName ? `${escapeHtmlText(r.debiturName)} (${escapeHtmlText(r.client || '-')})` : '-'}</td>
+                    <td class="p-2.5 text-slate-700 max-w-[260px]">${r.titipPesan ? `<span class="block text-[10px] font-black text-amber-700">[Titip]: ${escapeHtmlText(r.titipPesan)}</span>` : ''}<span class="line-clamp-2">${escapeHtmlText(r.catatan || '-')}</span></td>
+                    <td class="p-2.5">${r.fotoUrl ? `<button type="button" onclick="openFotoPreview('${escapeAttr(r.fotoUrl)}', '${escapeAttr(r.collectorName)}')" class="text-[10px] font-black text-blue-600 hover:underline">Lihat</button>` : '-'}</td>
+                </tr>`).join('')}
+            </tbody>
+        </table>`;
+        return;
+    }
+
+    container.innerHTML = `<table class="w-full text-left border-collapse min-w-[780px]">
+        <thead><tr class="bg-slate-50 text-[10px] font-black text-slate-500 uppercase border-b border-slate-200">
+            <th class="p-2.5">Waktu</th><th class="p-2.5">Kolektor</th><th class="p-2.5">Client & Debitur</th><th class="p-2.5">Aksi / Status</th><th class="p-2.5">Nominal</th><th class="p-2.5">Titip Pesan</th><th class="p-2.5">Catatan</th><th class="p-2.5">Foto</th>
+        </tr></thead>
+        <tbody class="divide-y divide-slate-100 text-[11px]">
+            ${sample.map(r => `<tr>
+                <td class="p-2.5 font-bold text-slate-600 whitespace-nowrap">${escapeHtmlText(r.waktuTampil)}</td>
+                <td class="p-2.5 font-black text-[#0B1B3D]">${escapeHtmlText(r.collectorName)}</td>
+                <td class="p-2.5"><span class="font-black text-[#0B1B3D] block uppercase">${escapeHtmlText(r.debiturName)}</span><span class="text-[10px] font-bold text-slate-400">${escapeHtmlText(r.client)} | ${escapeHtmlText(r.userIdCard)}</span></td>
+                <td class="p-2.5"><span class="text-[9px] font-black uppercase bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded block w-fit mb-0.5">${escapeHtmlText(r.aksi)}</span><span class="text-[10px] font-bold text-blue-700">${escapeHtmlText(r.status)}</span></td>
+                <td class="p-2.5 font-black text-emerald-700 whitespace-nowrap">${r.nominal !== null ? formatRupiahDisplay(r.nominal) : '-'}</td>
+                <td class="p-2.5 text-amber-800 font-semibold max-w-[180px]">${escapeHtmlText(r.titipPesan || '-')}</td>
+                <td class="p-2.5 text-slate-700 max-w-[200px]"><span class="line-clamp-2">${escapeHtmlText(r.catatan || '-')}</span></td>
+                <td class="p-2.5">${r.fotoUrl ? `<button type="button" onclick="openFotoPreview('${escapeAttr(r.fotoUrl)}', '${escapeAttr(r.debiturName)}')" class="text-[10px] font-black text-blue-600 hover:underline">Lihat</button>` : '-'}</td>
+            </tr>`).join('')}
+        </tbody>
+    </table>`;
+};
+
+function checkExportGuard(type, dataset, filters) {
+    const primaryCount = dataset.rows.length;
+    if (type === 'excel') {
+        const extraCount = filters.includeDlSheet ? dataset.extraDailyLogs.length : 0;
+        const totalRows = primaryCount + extraCount;
+        if (totalRows > EXPORT_LIMITS.excelDanger) {
+            return confirm(
+                `🛑 PERINGATAN LAG / HANG!\n\n` +
+                `Total data yang akan di-export ke Excel: ${totalRows.toLocaleString('id-ID')} baris` +
+                (extraCount > 0 ? ` (${primaryCount.toLocaleString('id-ID')} utama + ${extraCount.toLocaleString('id-ID')} Daily Log)` : '') + `.\n\n` +
+                `Di atas ${EXPORT_LIMITS.excelDanger.toLocaleString('id-ID')} baris dapat menimbulkan lag berat, browser macet sementara, atau memori penuh (terutama di HP).\n\n` +
+                `Saran: persempit tanggal, pilih 1 Client/Kolektor, atau matikan centang sheet Daily Log.\n\nTetap lanjut export Excel?`
+            );
+        }
+        if (totalRows > EXPORT_LIMITS.excelWarn) {
+            return confirm(
+                `⚠️ PERINGATAN DATA BESAR\n\n` +
+                `Total data Excel: ${totalRows.toLocaleString('id-ID')} baris.\n` +
+                `Proses bisa agak lambat beberapa detik di HP.\n\nLanjutkan export?`
+            );
+        }
+        return true;
+    }
+
+    const photoCount = filters.pdfWithPhoto ? dataset.uniquePhotoUrls.length : 0;
+    const isDanger = primaryCount > EXPORT_LIMITS.pdfDanger || (filters.pdfWithPhoto && photoCount > EXPORT_LIMITS.photoDanger);
+    const isWarn = primaryCount > EXPORT_LIMITS.pdfWarn || (filters.pdfWithPhoto && photoCount > EXPORT_LIMITS.photoWarn);
+
+    if (isDanger) {
+        return confirm(
+            `🛑 PERINGATAN KERAS — RISIKO LAG / HANG / CRASH!\n\n` +
+            `Data PDF: ${primaryCount.toLocaleString('id-ID')} baris` +
+            (filters.pdfWithPhoto ? ` + ${photoCount} foto unik` : '') + `.\n\n` +
+            `Jumlah sebesar ini sangat berisiko membuat:\n` +
+            `• Browser HP hang / crash (RAM penuh)\n` +
+            `• Proses download foto timeout\n` +
+            `• Halaman PDF kosong atau terpotong (batas tinggi canvas browser)\n\n` +
+            `Saran: gunakan Export Excel (.xlsx), matikan centang "Sertakan lampiran foto", atau persempit filter tanggal/klien/kolektor.\n\nTetap paksa lanjut export PDF?`
+        );
+    }
+    if (isWarn) {
+        return confirm(
+            `⚠️ PERINGATAN PDF BESAR\n\n` +
+            `Data PDF: ${primaryCount.toLocaleString('id-ID')} baris` +
+            (filters.pdfWithPhoto ? ` + ${photoCount} foto unik` : '') + `.\n` +
+            `Proses pembuatan PDF dapat terasa lambat & menghasilkan file berukuran besar.\n\nLanjutkan export PDF?`
+        );
+    }
+    return true;
+}
+
+window.exportLaporanExcel = async function() {
+    if (typeof window.XLSX === 'undefined') {
+        alert('❌ Library Excel (SheetJS) belum termuat. Cek koneksi internet lalu refresh.');
+        return;
+    }
+    const filters = getExportFilters();
+    const dataset = getExportDataset(filters);
+    if (dataset.invalidDateRange) { alert('❌ "Dari Tanggal" tidak boleh lebih besar dari "Sampai Tanggal".'); return; }
+    if (!dataset.tableReady) { alert('⚠️ Tabel sumber untuk mode ini belum dibuat di Supabase.'); return; }
+    if (dataset.rows.length === 0 && (!filters.includeDlSheet || dataset.extraDailyLogs.length === 0)) {
+        alert('❌ Tidak ada data untuk di-export pada filter ini.');
+        return;
+    }
+    if (!checkExportGuard('excel', dataset, filters)) return;
+
+    setExportLoading(true, 'Menyusun file Excel...');
+    await new Promise(r => setTimeout(r, 40));
+
+    try {
+        const wb = XLSX.utils.book_new();
+        const subtitle = getExportFilterSubtitle(filters);
+        const exportedAt = new Date().toLocaleString('id-ID');
+        const { kpiList, totals } = buildCollectorKpi(dataset.rows, filters.mode);
+
+        if (filters.mode === 'dailylog') {
+            const kpiAoa = [
+                ['REKAP DAILY LOG KOLEKTOR — AVIANDO COLLECTOR SYSTEM'],
+                [subtitle],
+                [`Diekspor: ${exportedAt}`],
+                [],
+                ['Nama Kolektor', 'Total Log', 'Log Manual', 'Kunjungan Otomatis', 'Log Dengan Foto'],
+                ...kpiList.map(k => [safeExcelVal(k.name), k.total, k.manual, k.auto, k.foto]),
+                ['TOTAL', totals.total, totals.manual, totals.auto, totals.foto]
+            ];
+            const wsKpi = XLSX.utils.aoa_to_sheet(kpiAoa);
+            wsKpi['!cols'] = [{ wch: 28 }, { wch: 12 }, { wch: 14 }, { wch: 20 }, { wch: 16 }];
+            XLSX.utils.book_append_sheet(wb, wsKpi, 'Ringkasan Daily Log');
+
+            const dlAoa = [
+                ['No', 'Tanggal', 'Waktu Log', 'Kolektor', 'Sumber', 'Jenis Aktivitas', 'Lokasi/Area', 'Debitur', 'Client', 'Status Hasil', 'Titip Pesan', 'Catatan', 'Link Foto'],
+                ...dataset.rows.map((r, i) => [
+                    i + 1,
+                    safeExcelVal(formatDateIndoShort(r.tanggalKey)),
+                    safeExcelVal(r.waktuTampil),
+                    safeExcelVal(r.collectorName),
+                    safeExcelVal(r.sumber === 'otomatis_kunjungan' ? 'Otomatis Kunjungan' : 'Manual'),
+                    safeExcelVal(r.jenisAktivitas),
+                    safeExcelVal(r.lokasiArea),
+                    safeExcelVal(r.debiturName),
+                    safeExcelVal(r.client),
+                    safeExcelVal(r.status),
+                    safeExcelVal(r.titipPesan),
+                    safeExcelVal(r.catatan),
+                    safeExcelVal(r.fotoUrl)
+                ])
+            ];
+            const wsDl = XLSX.utils.aoa_to_sheet(dlAoa);
+            wsDl['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 24 }, { wch: 18 }, { wch: 18 }, { wch: 28 }, { wch: 36 }, { wch: 34 }];
+            XLSX.utils.book_append_sheet(wb, wsDl, 'Detail Daily Log');
+        } else {
+            const kpiNote = filters.mode === 'history'
+                ? 'Catatan: Mode History menghitung setiap aktivitas/laporan yang tercatat (bukan snapshot unik).'
+                : 'Catatan: Mode Snapshot Aktif menghitung status terakhir tiap penugasan yang sedang aktif.';
+            const kpiAoa = [
+                [`LAPORAN ${filters.mode === 'history' ? 'AKTIVITAS / HISTORY' : 'SNAPSHOT PENUGASAN AKTIF'} — ACS`],
+                [subtitle],
+                [`Diekspor: ${exportedAt} | ${kpiNote}`],
+                [],
+                ['Nama Kolektor', 'Total Baris', 'Kunjungan', 'Menunggu', 'Janji Bayar (PTP)', 'Cicil / Sebagian', 'Lunas', 'Ada Titip Pesan', 'Gagal / Invalid', 'Nominal Masuk Lunas+Cicil (Rp)', 'Estimasi PTP (Rp)'],
+                ...kpiList.map(k => [safeExcelVal(k.name), k.total, k.kunjungan, k.menunggu, k.ptp, k.cicil, k.lunas, k.titip, k.gagal, k.nominalMasuk, k.nominalPtp]),
+                ['TOTAL', totals.total, totals.kunjungan, totals.menunggu, totals.ptp, totals.cicil, totals.lunas, totals.titip, totals.gagal, totals.nominalMasuk, totals.nominalPtp]
+            ];
+            const wsKpi = XLSX.utils.aoa_to_sheet(kpiAoa);
+            wsKpi['!cols'] = [{ wch: 26 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 17 }, { wch: 16 }, { wch: 10 }, { wch: 15 }, { wch: 15 }, { wch: 26 }, { wch: 18 }];
+            XLSX.utils.book_append_sheet(wb, wsKpi, 'Ringkasan KPI');
+
+            const detailHeaders = [
+                'No', 'Tanggal', 'Waktu Eksekusi', 'Kolektor', 'Client / Bank', 'Nama Debitur',
+                'User ID / No. Kartu', 'Debitur ID', 'OS (Rp)', 'Info Lunas Diskon',
+                'Kategori', 'Aksi', 'Status', 'Tgl Janji Bayar', 'Perpanjang s/d',
+                'Nominal (Rp)', 'Titip Pesan', 'Catatan Lapangan',
+                filters.mode === 'history' ? 'Oleh (Aktor)' : 'Catatan Admin', 'Link Bukti Foto'
+            ];
+            const detailRows = dataset.rows.map((r, i) => [
+                i + 1,
+                safeExcelVal(formatDateIndoShort(r.tanggalKey)),
+                safeExcelVal(r.waktuTampil),
+                safeExcelVal(r.collectorName),
+                safeExcelVal(r.client),
+                safeExcelVal(r.debiturName),
+                safeExcelVal(r.userIdCard),
+                safeExcelVal(r.debiturIdLabel),
+                r.osAmount !== null ? r.osAmount : '',
+                safeExcelVal(r.diskonText),
+                safeExcelVal(r.kategori),
+                safeExcelVal(r.aksi),
+                safeExcelVal(r.status),
+                safeExcelVal(r.tglJanji),
+                safeExcelVal(r.tenggatBaru),
+                r.nominal !== null ? r.nominal : '',
+                safeExcelVal(r.titipPesan),
+                safeExcelVal(r.catatan),
+                safeExcelVal(filters.mode === 'history' ? `${r.aktorRole} (${r.aktorName})` : r.catatanAdmin),
+                safeExcelVal(r.fotoUrl)
+            ]);
+            const wsDetail = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
+            wsDetail['!cols'] = [
+                { wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 20 }, { wch: 18 }, { wch: 24 },
+                { wch: 18 }, { wch: 16 }, { wch: 15 }, { wch: 24 },
+                { wch: 13 }, { wch: 17 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
+                { wch: 15 }, { wch: 28 }, { wch: 36 }, { wch: 22 }, { wch: 34 }
+            ];
+            XLSX.utils.book_append_sheet(wb, wsDetail, filters.mode === 'history' ? 'Detail Aktivitas' : 'Snapshot Aktif');
+
+            if (filters.includeDlSheet) {
+                const dlAoa = dailyLogsTableReady
+                    ? [
+                        ['No', 'Tanggal', 'Waktu Log', 'Kolektor', 'Sumber', 'Jenis Aktivitas', 'Lokasi/Area', 'Debitur', 'Client', 'Status Hasil', 'Titip Pesan', 'Catatan', 'Link Foto'],
+                        ...dataset.extraDailyLogs.map((r, i) => [
+                            i + 1,
+                            safeExcelVal(formatDateIndoShort(r.tanggalKey)),
+                            safeExcelVal(r.waktuTampil),
+                            safeExcelVal(r.collectorName),
+                            safeExcelVal(r.sumber === 'otomatis_kunjungan' ? 'Otomatis Kunjungan' : 'Manual'),
+                            safeExcelVal(r.jenisAktivitas),
+                            safeExcelVal(r.lokasiArea),
+                            safeExcelVal(r.debiturName),
+                            safeExcelVal(r.client),
+                            safeExcelVal(r.status),
+                            safeExcelVal(r.titipPesan),
+                            safeExcelVal(r.catatan),
+                            safeExcelVal(r.fotoUrl)
+                        ])
+                    ]
+                    : [['Tabel daily_logs belum dibuat di Supabase.']];
+                const wsDl = XLSX.utils.aoa_to_sheet(dlAoa);
+                wsDl['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 24 }, { wch: 18 }, { wch: 18 }, { wch: 28 }, { wch: 36 }, { wch: 34 }];
+                XLSX.utils.book_append_sheet(wb, wsDl, 'Daily Log');
+            }
+        }
+
+        const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
+        const fname = `ACS_${filters.mode}_${slugFile(filters.client)}_${slugFile(colObj ? colObj.name : 'all')}_${filters.from || 'awal'}_${filters.to || 'skrg'}.xlsx`;
+        XLSX.writeFile(wb, fname);
+    } catch (err) {
+        alert('❌ Gagal membuat Excel: ' + err.message);
+    } finally {
+        setExportLoading(false);
+    }
+};
+
+async function loadImageDataUrlForPdf(url, { maxWidth = 640, quality = 0.68, timeoutMs = 6000 } = {}) {
+    if (!url) return null;
+    const compressBlobToDataUrl = (blob) => new Promise((resolve) => {
+        const objUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        const timer = setTimeout(() => { URL.revokeObjectURL(objUrl); resolve(null); }, timeoutMs);
+        img.onload = () => {
+            clearTimeout(timer);
+            try {
+                const w = img.naturalWidth || img.width;
+                const h = img.naturalHeight || img.height;
+                const scale = Math.min(1, maxWidth / Math.max(w, h, 1));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/jpeg', quality));
+            } catch (_) {
+                resolve(null);
+            } finally {
+                URL.revokeObjectURL(objUrl);
+            }
+        };
+        img.onerror = () => { clearTimeout(timer); URL.revokeObjectURL(objUrl); resolve(null); };
+        img.src = objUrl;
+    });
+
+    try {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), timeoutMs);
+        const resp = await fetch(url, { mode: 'cors', signal: controller.signal });
+        clearTimeout(t);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const blob = await resp.blob();
+        const dataUrl = await compressBlobToDataUrl(blob);
+        if (dataUrl) return dataUrl;
+    } catch (_) {}
+
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        const timer = setTimeout(() => resolve(null), timeoutMs);
+        img.onload = () => {
+            clearTimeout(timer);
+            try {
+                const w = img.naturalWidth || img.width;
+                const h = img.naturalHeight || img.height;
+                const scale = Math.min(1, maxWidth / Math.max(w, h, 1));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/jpeg', quality));
+            } catch (_) {
+                resolve(null);
+            }
+        };
+        img.onerror = () => { clearTimeout(timer); resolve(null); };
+        img.src = url;
+    });
+}
+
+async function preloadPhotoMap(urls) {
+    const unique = Array.from(new Set((urls || []).filter(Boolean)));
+    const map = new Map();
+    for (let i = 0; i < unique.length; i++) {
+        setExportLoading(true, `Memuat foto ${i + 1}/${unique.length}...`);
+        const dataUrl = await loadImageDataUrlForPdf(unique[i]);
+        if (dataUrl) map.set(unique[i], dataUrl);
+    }
+    return map;
+}
+
+window.exportLaporanPDF = async function() {
+    if (typeof window.html2pdf === 'undefined') {
+        alert('❌ Library PDF (html2pdf.js) belum termuat. Cek koneksi internet lalu refresh.');
+        return;
+    }
+    const filters = getExportFilters();
+    const dataset = getExportDataset(filters);
+    if (dataset.invalidDateRange) { alert('❌ "Dari Tanggal" tidak boleh lebih besar dari "Sampai Tanggal".'); return; }
+    if (!dataset.tableReady) { alert('⚠️ Tabel sumber untuk mode ini belum dibuat di Supabase.'); return; }
+    if (dataset.rows.length === 0) { alert('❌ Tidak ada data untuk di-export ke PDF pada filter ini.'); return; }
+    if (!checkExportGuard('pdf', dataset, filters)) return;
+
+    setExportLoading(true, 'Menyiapkan dokumen PDF...');
+    await new Promise(r => setTimeout(r, 40));
+
+    try {
+        const photoMap = filters.pdfWithPhoto ? await preloadPhotoMap(dataset.uniquePhotoUrls) : new Map();
+        setExportLoading(true, 'Merender halaman PDF...');
+
+        const { kpiList, totals } = buildCollectorKpi(dataset.rows, filters.mode);
+        const subtitle = getExportFilterSubtitle(filters);
+        const exportedAt = new Date().toLocaleString('id-ID');
+        const judulMode = filters.mode === 'history'
+            ? 'LAPORAN AKTIVITAS / HISTORY KOLEKTOR'
+            : (filters.mode === 'aktif' ? 'LAPORAN SNAPSHOT PENUGASAN AKTIF' : 'LAPORAN DAILY LOG KOLEKTOR');
+
+        const reportDiv = document.createElement('div');
+        reportDiv.style.width = '1040px';
+        reportDiv.style.padding = '18px';
+        reportDiv.style.backgroundColor = '#ffffff';
+        reportDiv.style.fontFamily = 'Inter, Helvetica, Arial, sans-serif';
+        reportDiv.style.color = '#1e293b';
+
+        let cardsHtml = '';
+        let kpiTableHtml = '';
+        let detailTableHtml = '';
+
+        if (filters.mode === 'dailylog') {
+            cardsHtml = `
+                <div style="display:flex;gap:10px;margin:14px 0;">
+                    <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#64748b;font-weight:700;text-transform:uppercase;">Total Log</div><div style="font-size:18px;font-weight:900;color:#0B1B3D;">${totals.total}</div></div>
+                    <div style="flex:1;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#1d4ed8;font-weight:700;text-transform:uppercase;">Log Manual</div><div style="font-size:18px;font-weight:900;color:#1e40af;">${totals.manual}</div></div>
+                    <div style="flex:1;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#c2410c;font-weight:700;text-transform:uppercase;">Kunjungan Otomatis</div><div style="font-size:18px;font-weight:900;color:#E65C00;">${totals.auto}</div></div>
+                    <div style="flex:1;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#047857;font-weight:700;text-transform:uppercase;">Dengan Foto</div><div style="font-size:18px;font-weight:900;color:#065f46;">${totals.foto}</div></div>
+                </div>`;
+            kpiTableHtml = `
+                <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:14px;">
+                    <thead><tr style="background:#0B1B3D;color:#fff;">
+                        <th style="padding:6px;text-align:left;border:1px solid #cbd5e1;">Kolektor</th>
+                        <th style="padding:6px;border:1px solid #cbd5e1;">Total Log</th>
+                        <th style="padding:6px;border:1px solid #cbd5e1;">Manual</th>
+                        <th style="padding:6px;border:1px solid #cbd5e1;">Otomatis</th>
+                        <th style="padding:6px;border:1px solid #cbd5e1;">Foto</th>
+                    </tr></thead>
+                    <tbody>
+                        ${kpiList.map(k => `<tr style="page-break-inside:avoid;">
+                            <td style="padding:5px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(k.name)}</td>
+                            <td style="padding:5px;border:1px solid #e2e8f0;text-align:center;">${k.total}</td>
+                            <td style="padding:5px;border:1px solid #e2e8f0;text-align:center;">${k.manual}</td>
+                            <td style="padding:5px;border:1px solid #e2e8f0;text-align:center;">${k.auto}</td>
+                            <td style="padding:5px;border:1px solid #e2e8f0;text-align:center;">${k.foto}</td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table>`;
+            detailTableHtml = `
+                <table style="width:100%;border-collapse:collapse;font-size:8.5px;">
+                    <thead><tr style="background:#f1f5f9;color:#0B1B3D;">
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:28px;">No</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:95px;">Tanggal/Waktu</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:110px;">Kolektor</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:105px;">Jenis / Sumber</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:130px;">Debitur / Lokasi</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Titip Pesan & Catatan</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:55px;">Foto</th>
+                    </tr></thead>
+                    <tbody>
+                        ${dataset.rows.map((r, i) => `<tr style="page-break-inside:avoid;">
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${i + 1}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.waktuTampil)}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(r.collectorName)}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.jenisAktivitas)}<br><span style="color:#64748b;">${r.sumber === 'otomatis_kunjungan' ? 'Otomatis' : 'Manual'}</span></td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${r.debiturName ? `<b>${escapeHtmlText(r.debiturName)}</b><br>${escapeHtmlText(r.client)}` : ''}${r.lokasiArea ? `<br>${escapeHtmlText(r.lokasiArea)}` : ''}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${r.titipPesan ? `<b style="color:#b45309;">[Titip]: ${escapeHtmlText(r.titipPesan)}</b><br>` : ''}${escapeHtmlText(r.catatan || '-')}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${r.fotoUrl ? `<a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;text-decoration:underline;">Buka</a>` : '-'}</td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table>`;
+        } else {
+            cardsHtml = `
+                <div style="display:flex;gap:10px;margin:14px 0;">
+                    <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#64748b;font-weight:700;text-transform:uppercase;">Total Baris</div><div style="font-size:18px;font-weight:900;color:#0B1B3D;">${totals.total}</div></div>
+                    <div style="flex:1;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#047857;font-weight:700;text-transform:uppercase;">Nominal Masuk (Lunas+Cicil)</div><div style="font-size:14px;font-weight:900;color:#065f46;">${escapeHtmlText(formatRupiahDisplay(totals.nominalMasuk))}</div></div>
+                    <div style="flex:1;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#1d4ed8;font-weight:700;text-transform:uppercase;">Lunas / Cicil</div><div style="font-size:18px;font-weight:900;color:#1e40af;">${totals.lunas} / ${totals.cicil}</div></div>
+                    <div style="flex:1;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#c2410c;font-weight:700;text-transform:uppercase;">PTP / Gagal</div><div style="font-size:18px;font-weight:900;color:#E65C00;">${totals.ptp} / ${totals.gagal}</div></div>
+                </div>`;
+            kpiTableHtml = `
+                <table style="width:100%;border-collapse:collapse;font-size:9px;margin-bottom:14px;">
+                    <thead><tr style="background:#0B1B3D;color:#fff;">
+                        <th style="padding:5px;text-align:left;border:1px solid #cbd5e1;">Kolektor</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Baris</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Kunjungan</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">PTP</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Cicil</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Lunas</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Titip Pesan</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Gagal</th>
+                        <th style="padding:5px;text-align:right;border:1px solid #cbd5e1;">Nominal Masuk</th>
+                        <th style="padding:5px;text-align:right;border:1px solid #cbd5e1;">Est. PTP</th>
+                    </tr></thead>
+                    <tbody>
+                        ${kpiList.map(k => `<tr style="page-break-inside:avoid;">
+                            <td style="padding:4px 5px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(k.name)}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.total}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.kunjungan}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.ptp}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.cicil}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.lunas}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.titip}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.gagal}</td>
+                            <td style="padding:4px 5px;border:1px solid #e2e8f0;text-align:right;font-weight:700;">${escapeHtmlText(formatRupiahDisplay(k.nominalMasuk))}</td>
+                            <td style="padding:4px 5px;border:1px solid #e2e8f0;text-align:right;">${escapeHtmlText(formatRupiahDisplay(k.nominalPtp))}</td>
+                        </tr>`).join('')}
+                        <tr style="background:#f1f5f9;font-weight:900;">
+                            <td style="padding:5px;border:1px solid #cbd5e1;">TOTAL</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.total}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.kunjungan}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.ptp}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.cicil}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.lunas}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.titip}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.gagal}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:right;">${escapeHtmlText(formatRupiahDisplay(totals.nominalMasuk))}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:right;">${escapeHtmlText(formatRupiahDisplay(totals.nominalPtp))}</td>
+                        </tr>
+                    </tbody>
+                </table>`;
+            detailTableHtml = `
+                <table style="width:100%;border-collapse:collapse;font-size:8.2px;">
+                    <thead><tr style="background:#f1f5f9;color:#0B1B3D;">
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:24px;">No</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:85px;">Waktu</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:95px;">Kolektor</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:140px;">Client & Debitur</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:105px;">Aksi / Status</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:82px;">Nominal</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Titip Pesan & Catatan</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:42px;">Foto</th>
+                    </tr></thead>
+                    <tbody>
+                        ${dataset.rows.map((r, i) => `<tr style="page-break-inside:avoid;">
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${i + 1}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.waktuTampil)}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(r.collectorName)}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.debiturName)}</b><br><span style="color:#64748b;">${escapeHtmlText(r.client)} | ${escapeHtmlText(r.userIdCard)}</span></td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.aksi)}</b><br>${escapeHtmlText(r.status)}${r.tglJanji ? `<br><span style="color:#c2410c;">PTP: ${escapeHtmlText(r.tglJanji)}</span>` : ''}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:right;font-weight:700;">${r.nominal !== null ? escapeHtmlText(formatRupiahDisplay(r.nominal)) : '-'}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${r.titipPesan ? `<b style="color:#b45309;">[Titip]: ${escapeHtmlText(r.titipPesan)}</b><br>` : ''}${escapeHtmlText(r.catatan || '-')}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${r.fotoUrl ? `<a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;text-decoration:underline;">Buka</a>` : '-'}</td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table>`;
+        }
+
+        let photoAppendixHtml = '';
+        if (filters.pdfWithPhoto && dataset.uniquePhotoUrls.length > 0) {
+            const photoCards = [];
+            const seen = new Set();
+            for (const r of dataset.rows) {
+                if (!r.fotoUrl || seen.has(r.fotoUrl)) continue;
+                seen.add(r.fotoUrl);
+                const imgData = photoMap.get(r.fotoUrl);
+                photoCards.push(`<div class="pdf-avoid-break" style="width:32%;box-sizing:border-box;border:1px solid #e2e8f0;border-radius:8px;padding:6px;margin-bottom:10px;background:#f8fafc;">
+                    ${imgData
+                        ? `<img src="${imgData}" style="width:100%;height:150px;object-fit:cover;border-radius:6px;background:#e2e8f0;" />`
+                        : `<div style="height:150px;display:flex;align-items:center;justify-content:center;background:#e2e8f0;border-radius:6px;font-size:9px;color:#475569;text-align:center;padding:8px;">Foto gagal dimuat (CORS/jaringan).<br><a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;">Buka Link Foto</a></div>`}
+                    <div style="font-size:8px;margin-top:5px;line-height:1.35;">
+                        <b>${escapeHtmlText(r.debiturName || r.collectorName)}</b><br>
+                        <span style="color:#64748b;">${escapeHtmlText(r.collectorName)} • ${escapeHtmlText(r.waktuTampil)}</span>
+                    </div>
+                </div>`);
+            }
+            photoAppendixHtml = `<div style="page-break-before:always;">
+                <h3 style="font-size:12px;font-weight:900;color:#0B1B3D;border-bottom:2px solid #E65C00;padding-bottom:4px;margin-bottom:10px;text-transform:uppercase;">Lampiran Bukti Foto (${photoCards.length} Foto)</h3>
+                <div style="display:flex;flex-wrap:wrap;gap:2%;">${photoCards.join('')}</div>
+            </div>`;
+        }
+
+        reportDiv.innerHTML = `
+            <div style="border-bottom:3px solid #0B1B3D;padding-bottom:10px;display:flex;justify-content:space-between;align-items:flex-end;">
+                <div>
+                    <div style="font-size:10px;font-weight:900;color:#E65C00;letter-spacing:1.5px;text-transform:uppercase;">Aviando Collector System</div>
+                    <h1 style="font-size:18px;font-weight:900;color:#0B1B3D;margin:2px 0;">${judulMode}</h1>
+                    <div style="font-size:10px;color:#475569;font-weight:600;">${escapeHtmlText(subtitle)}</div>
+                </div>
+                <div style="text-align:right;font-size:9px;color:#64748b;">Diekspor pada:<br><b>${escapeHtmlText(exportedAt)}</b></div>
+            </div>
+            ${cardsHtml}
+            <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;margin:10px 0 6px;text-transform:uppercase;">Ringkasan Per Kolektor</h3>
+            ${kpiTableHtml}
+            <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;margin:12px 0 6px;text-transform:uppercase;">Detail Laporan (${dataset.rows.length} Baris)</h3>
+            ${detailTableHtml}
+            ${photoAppendixHtml}
+            <p style="font-size:8px;color:#94a3b8;margin-top:16px;text-align:center;">Dokumen dihasilkan otomatis oleh Aviando Collector System (ACS).</p>
+        `;
+
+        const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
+        const fname = `ACS_${filters.mode}_${slugFile(filters.client)}_${slugFile(colObj ? colObj.name : 'all')}_${filters.from || 'awal'}_${filters.to || 'skrg'}.pdf`;
+        const canvasScale = dataset.rows.length > EXPORT_LIMITS.pdfWarn ? 1.2 : 1.6;
+
+        const opt = {
+            margin: [0.28, 0.28, 0.32, 0.28],
+            filename: fname,
+            image: { type: 'jpeg', quality: 0.9 },
+            html2canvas: { scale: canvasScale, useCORS: true, allowTaint: false, scrollX: 0, scrollY: 0 },
+            jsPDF: { unit: 'in', format: 'a4', orientation: 'landscape' },
+            pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', '.pdf-avoid-break'] },
+            enableLinks: true
+        };
+        await html2pdf().set(opt).from(reportDiv).save();
+    } catch (err) {
+        alert('❌ Gagal membuat PDF Rekap: ' + err.message);
+    } finally {
+        setExportLoading(false);
+    }
+};
+
+window.exportDebiturPDF = async function() {
+    if (typeof window.html2pdf === 'undefined') {
+        alert('❌ Library PDF (html2pdf.js) belum termuat.');
+        return;
+    }
+    if (!currentHistoryDebiturId) {
+        alert('Pilih debitur dari tombol History terlebih dahulu.');
+        return;
+    }
+    const dbt = debiturById.get(String(currentHistoryDebiturId));
+    if (!dbt) {
+        alert('Data debitur tidak ditemukan.');
+        return;
+    }
+
+    const activeTask = globalPenugasan.find(p => String(p.debitur_id) === String(currentHistoryDebiturId));
+    const activeCol = activeTask ? collectorById.get(String(activeTask.collector_id)) : null;
+    const histRows = historyByDebiturId.get(String(currentHistoryDebiturId)) || [];
+    const withPhoto = Boolean(document.getElementById('hist_pdf_with_photo')?.checked);
+
+    const allPhotoUrls = Array.from(new Set([
+        ...histRows.map(h => h.foto_url).filter(Boolean),
+        activeTask && activeTask.foto_url ? activeTask.foto_url : ''
+    ].filter(Boolean)));
+
+    if (withPhoto && allPhotoUrls.length > EXPORT_LIMITS.debtorPhotoWarn) {
+        const go = confirm(
+            `⚠️ Debitur ini memiliki ${allPhotoUrls.length} foto bukti.\n` +
+            `Menggabungkan banyak foto sekaligus bisa membuat proses lambat atau file PDF sangat besar di HP.\n\nTetap lanjut dengan foto? (Klik Batal jika ingin mematikan centang foto dulu)`
+        );
+        if (!go) return;
+    }
+
+    setExportLoading(true, 'Menyiapkan PDF Debitur...');
+    await new Promise(r => setTimeout(r, 40));
+
+    try {
+        const photoMap = withPhoto ? await preloadPhotoMap(allPhotoUrls) : new Map();
+        setExportLoading(true, 'Merender dossier debitur...');
+
+        const se = extractStartEnd(dbt.debitur || dbt.contact_info);
+        const diskonTxt = formatDiskonShort(dbt);
+
+        const timelineHtml = histRows.length === 0
+            ? `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;font-size:10px;color:#64748b;text-align:center;">Belum ada riwayat di tabel penugasan_history.</div>`
+            : histRows.map((h, i) => {
+                const sp = splitCatatanAndTitipPesan(h.catatan);
+                const imgData = (withPhoto && h.foto_url) ? photoMap.get(h.foto_url) : null;
+                return `<div class="pdf-avoid-break" style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-bottom:8px;background:#ffffff;">
+                    <div style="display:flex;justify-content:space-between;font-size:9px;margin-bottom:4px;">
+                        <span style="font-weight:900;color:#0B1B3D;text-transform:uppercase;">#${histRows.length - i} • ${escapeHtmlText(h.aksi)} (${escapeHtmlText(h.aktor_role)})</span>
+                        <span style="color:#64748b;font-weight:700;">${escapeHtmlText(h.waktu_eksekusi || formatDateTimeIndo(h.created_at))}</span>
+                    </div>
+                    <div style="font-size:9.5px;color:#334155;margin-bottom:3px;">
+                        Oleh: <b>${escapeHtmlText(h.aktor_name || '-')}</b> • Kolektor: <b>${escapeHtmlText(h.collector_name || '-')}</b>
+                    </div>
+                    <div style="font-size:9.5px;color:#1d4ed8;font-weight:700;margin-bottom:4px;">
+                        Status: ${escapeHtmlText(h.status_hasil || '-')}${h.nominal_bayar ? ` • Nominal: ${escapeHtmlText(formatRupiahDisplay(h.nominal_bayar))}` : ''}${h.tanggal_janji_bayar ? ` • Janji: ${escapeHtmlText(h.tanggal_janji_bayar)}` : ''}${h.tenggat_baru ? ` • Perpanjang s/d: ${escapeHtmlText(formatDateIndoShort(h.tenggat_baru))}` : ''}
+                    </div>
+                    ${sp.titipPesan ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px;font-size:9.5px;color:#92400e;margin-bottom:4px;"><b>Titip Pesan:</b> ${escapeHtmlText(sp.titipPesan)}</div>` : ''}
+                    ${sp.catatan ? `<div style="background:#f8fafc;border-radius:6px;padding:6px;font-size:9.5px;color:#334155;">${escapeHtmlText(sp.catatan)}</div>` : ''}
+                    ${h.foto_url ? (imgData
+                        ? `<div style="margin-top:6px;"><img src="${imgData}" style="max-width:260px;max-height:190px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;" /></div>`
+                        : `<div style="margin-top:4px;font-size:8.5px;"><a href="${escapeHtmlText(h.foto_url)}" style="color:#2563eb;text-decoration:underline;">Buka Bukti Foto (link)</a></div>`) : ''}
+                </div>`;
+            }).join('');
+
+        const reportDiv = document.createElement('div');
+        reportDiv.style.width = '720px';
+        reportDiv.style.padding = '18px';
+        reportDiv.style.backgroundColor = '#ffffff';
+        reportDiv.style.fontFamily = 'Inter, Helvetica, Arial, sans-serif';
+        reportDiv.style.color = '#1e293b';
+
+        reportDiv.innerHTML = `
+            <div style="border-bottom:3px solid #0B1B3D;padding-bottom:8px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:flex-end;">
+                <div>
+                    <div style="font-size:9px;font-weight:900;color:#E65C00;letter-spacing:1.2px;text-transform:uppercase;">Aviando Collector System</div>
+                    <h1 style="font-size:17px;font-weight:900;color:#0B1B3D;margin:2px 0;">DOSSIER RIWAYAT DEBITUR</h1>
+                </div>
+                <div style="font-size:8.5px;color:#64748b;text-align:right;">Diekspor: <b>${escapeHtmlText(new Date().toLocaleString('id-ID'))}</b></div>
+            </div>
+
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;margin-bottom:12px;font-size:10px;line-height:1.5;">
+                <div style="font-size:13px;font-weight:900;color:#0B1B3D;margin-bottom:6px;text-transform:uppercase;">${escapeHtmlText(dbt.name)}</div>
+                <table style="width:100%;border-collapse:collapse;font-size:9.5px;">
+                    <tr><td style="width:150px;color:#64748b;font-weight:700;">Perusahaan Client</td><td>: <b>${escapeHtmlText(dbt.client || '-')}</b></td></tr>
+                    <tr><td style="color:#64748b;font-weight:700;">User ID / No. Kartu</td><td>: ${escapeHtmlText(dbt.user_id_card || dbt.nik || '-')}</td></tr>
+                    <tr><td style="color:#64748b;font-weight:700;">Debitur ID</td><td>: ${escapeHtmlText(dbt.debitur_id_label || '-')}</td></tr>
+                    <tr><td style="color:#64748b;font-weight:700;">Outstanding (OS)</td><td>: <b>${dbt.outstanding_amount !== null && dbt.outstanding_amount !== undefined ? escapeHtmlText(formatRupiahDisplay(dbt.outstanding_amount)) : '-'}</b></td></tr>
+                    <tr><td style="color:#64748b;font-weight:700;">Periode Start / End</td><td>: ${escapeHtmlText(se.start)} s/d ${escapeHtmlText(se.end)}</td></tr>
+                    <tr><td style="color:#64748b;font-weight:700;vertical-align:top;">Alamat</td><td>: ${escapeHtmlText(dbt.alamat_lengkap || '-')}</td></tr>
+                    ${diskonTxt ? `<tr><td style="color:#047857;font-weight:700;vertical-align:top;">Penawaran Lunas Diskon</td><td>: <b style="color:#065f46;">${escapeHtmlText(diskonTxt)}</b></td></tr>` : ''}
+                </table>
+            </div>
+
+            <div style="background:${activeTask ? '#eff6ff' : '#f1f5f9'};border:1px solid ${activeTask ? '#bfdbfe' : '#cbd5e1'};border-radius:8px;padding:10px;margin-bottom:14px;font-size:9.5px;">
+                <b>Status Penugasan Saat Ini:</b> ${activeTask
+                    ? `${escapeHtmlText(activeTask.status || 'Ditugaskan')} • Kolektor: <b>${escapeHtmlText(activeCol ? activeCol.name : '-')}</b> • Kategori: ${escapeHtmlText(activeTask.kategori_penugasan || 'Baru')}${activeTask.nominal_bayar ? ` • Nominal: ${escapeHtmlText(formatRupiahDisplay(activeTask.nominal_bayar))}` : ''}`
+                    : 'Menunggu Penugasan (Antrean)'}
+            </div>
+
+            <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;border-bottom:2px solid #E65C00;padding-bottom:4px;margin-bottom:8px;text-transform:uppercase;">Timeline Riwayat (${histRows.length} Catatan)</h3>
+            ${timelineHtml}
+            <p style="font-size:8px;color:#94a3b8;margin-top:14px;text-align:center;">Dokumen dihasilkan otomatis oleh Aviando Collector System (ACS).</p>
+        `;
+
+        const opt = {
+            margin: [0.3, 0.3, 0.35, 0.3],
+            filename: `ACS_Debitur_${slugFile(dbt.name)}_${getLocalISODate()}.pdf`,
+            image: { type: 'jpeg', quality: 0.9 },
+            html2canvas: { scale: 1.5, useCORS: true, allowTaint: false, scrollX: 0, scrollY: 0 },
+            jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' },
+            pagebreak: { mode: ['css', 'legacy'], avoid: ['.pdf-avoid-break'] },
+            enableLinks: true
+        };
+        await html2pdf().set(opt).from(reportDiv).save();
+    } catch (err) {
+        alert('❌ Gagal membuat PDF Debitur: ' + err.message);
+    } finally {
+        setExportLoading(false);
+    }
+};
+
+document.querySelector('.nav-item[data-target="export"]')?.addEventListener('click', () => {
+    populateExportDropdowns();
+    runExportPreview();
+});
+
