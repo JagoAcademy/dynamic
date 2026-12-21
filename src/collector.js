@@ -17,6 +17,150 @@ let activeClientFilter = 'ALL';
 let myDailyLogs = [];
 let colActiveTab = 'rute';
 
+// === STATE KOMPRESI FOTO & PREVIEW ===
+let selectedBuktiFile = null;
+let buktiPreviewUrl = null;
+let buktiCompressPromise = null;
+let buktiSelectToken = 0;
+
+let selectedDailyLogFile = null;
+let dailyLogPreviewUrl = null;
+let dailyLogCompressPromise = null;
+let dailyLogSelectToken = 0;
+
+function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0) return '0 KB';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function compressImageFile(file, {
+    maxDimension = 1280,
+    quality = 0.72,
+    maxBytes = 350 * 1024,
+    minDimension = 800
+} = {}) {
+    if (!file) return file;
+    const isImageMime = file.type && file.type.startsWith('image/');
+    const isImageExt = /\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(file.name || '');
+    if (!isImageMime && !isImageExt) return file;
+    if (file.type === 'image/gif' || file.type === 'image/svg+xml') return file;
+
+    const loadImage = (src) => new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Gagal membaca gambar'));
+        img.src = src;
+    });
+
+    const canvasToBlob = (canvas, q) => new Promise((resolve) => {
+        canvas.toBlob((blob) => resolve(blob), 'image/jpeg', q);
+    });
+
+    let srcUrl = null;
+    try {
+        srcUrl = URL.createObjectURL(file);
+        const img = await loadImage(srcUrl);
+
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) return file;
+
+        const drawScaled = (targetMax) => {
+            const scale = Math.min(1, targetMax / Math.max(w, h));
+            const dw = Math.max(1, Math.round(w * scale));
+            const dh = Math.max(1, Math.round(h * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = dw;
+            canvas.height = dh;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, dw, dh);
+            ctx.drawImage(img, 0, 0, dw, dh);
+            return canvas;
+        };
+
+        const canvas = drawScaled(maxDimension);
+        if (!canvas) return file;
+
+        let blob = await canvasToBlob(canvas, quality);
+        if (!blob) return file;
+
+        if (blob.size > maxBytes) {
+            const q2 = await canvasToBlob(canvas, 0.56);
+            if (q2 && q2.size < blob.size) blob = q2;
+        }
+        if (blob.size > maxBytes && Math.max(w, h) > minDimension) {
+            const smallCanvas = drawScaled(Math.max(minDimension, Math.round(maxDimension * 0.78)));
+            if (smallCanvas) {
+                const bSmall = await canvasToBlob(smallCanvas, 0.55);
+                if (bSmall && bSmall.size < blob.size) blob = bSmall;
+            }
+        }
+
+        if (blob.size >= file.size && file.type === 'image/jpeg' && Math.max(w, h) <= maxDimension) {
+            return file;
+        }
+
+        const baseName = (file.name || 'foto').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        return new File([blob], `${baseName}.jpg`, {
+            type: 'image/jpeg',
+            lastModified: Date.now()
+        });
+    } catch (err) {
+        console.warn('Kompresi foto dilewati (pakai file asli):', err.message);
+        return file;
+    } finally {
+        if (srcUrl) URL.revokeObjectURL(srcUrl);
+    }
+}
+
+function resetBuktiFotoUI() {
+    buktiSelectToken++;
+    selectedBuktiFile = null;
+    buktiCompressPromise = null;
+    if (buktiPreviewUrl) {
+        URL.revokeObjectURL(buktiPreviewUrl);
+        buktiPreviewUrl = null;
+    }
+    const camEl = document.getElementById('foto_bukti');
+    const galEl = document.getElementById('foto_bukti_galeri');
+    if (camEl) camEl.value = '';
+    if (galEl) galEl.value = '';
+    const imgEl = document.getElementById('previewFotoBukti');
+    if (imgEl) {
+        imgEl.src = '';
+        imgEl.classList.add('hidden');
+    }
+    const iconEl = document.getElementById('iconFotoBukti');
+    if (iconEl) iconEl.classList.remove('hidden');
+    const lblEl = document.getElementById('labelFoto');
+    if (lblEl) lblEl.innerHTML = 'Tap untuk Buka Kamera<br>(Otomatis Dikompres)';
+}
+
+function resetDailyLogFotoUI() {
+    dailyLogSelectToken++;
+    selectedDailyLogFile = null;
+    dailyLogCompressPromise = null;
+    if (dailyLogPreviewUrl) {
+        URL.revokeObjectURL(dailyLogPreviewUrl);
+        dailyLogPreviewUrl = null;
+    }
+    const camEl = document.getElementById('dl_foto');
+    const galEl = document.getElementById('dl_foto_galeri');
+    if (camEl) camEl.value = '';
+    if (galEl) galEl.value = '';
+    const imgEl = document.getElementById('dl_foto_preview');
+    if (imgEl) {
+        imgEl.src = '';
+        imgEl.classList.add('hidden');
+    }
+    const lblEl = document.getElementById('dl_foto_label');
+    if (lblEl) lblEl.innerText = '📷 Tap untuk Buka Kamera (Auto Kompres)';
+}
+
+
 
 
 // Cek Sesi Login
@@ -1623,64 +1767,108 @@ window.closeModalDetail = function() {
 // ==========================================
 window.formatRupiahInput = function(input) {
     let val = input.value.replace(/\D/g, '');
-    if (val !== '') { 
-        val = new Intl.NumberFormat('id-ID').format(val); 
+    if (val !== '') {
+        val = new Intl.NumberFormat('id-ID').format(val);
     }
     input.value = val;
-}
+};
 
 window.openModalEksekusi = function(penugasanId, nama) {
-    document.getElementById('hidden_penugasan_id').value = penugasanId; 
+    resetBuktiFotoUI();
+    const tpEl = document.getElementById('titip_pesan');
+    if (tpEl) tpEl.value = '';
+
+    document.getElementById('hidden_penugasan_id').value = penugasanId;
     document.getElementById('modalDebiturName').innerText = nama;
-    
-    const now = new Date(); 
+
+    const now = new Date();
     const options = { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' };
     document.getElementById('waktu_eksekusi').value = now.toLocaleDateString('id-ID', options).replace(/\./g, ':');
 
-    document.getElementById('modalEksekusi').classList.remove('hidden'); 
-    document.getElementById('modalEksekusi').classList.add('flex'); 
-    document.body.style.overflow = 'hidden'; 
-    
+    document.getElementById('modalEksekusi').classList.remove('hidden');
+    document.getElementById('modalEksekusi').classList.add('flex');
+    document.body.style.overflow = 'hidden';
+
     toggleJanjiBayar();
-}
+};
 
 window.closeModalEksekusi = function() {
-    document.getElementById('modalEksekusi').classList.add('hidden'); 
+    document.getElementById('modalEksekusi').classList.add('hidden');
     document.getElementById('modalEksekusi').classList.remove('flex');
-    
-    document.getElementById('formLogAktivitas').reset(); 
-    document.getElementById('labelFoto').innerHTML = 'Buka Kamera<br>Atau Upload Bukti Bayar'; 
-    document.body.style.overflow = 'auto'; 
-}
+
+    document.getElementById('formLogAktivitas').reset();
+    resetBuktiFotoUI();
+    document.body.style.overflow = 'auto';
+};
 
 window.previewFileName = function(input) {
-    if(input.files && input.files[0]) { 
-        document.getElementById('labelFoto').innerHTML = `<span class="text-green-600 font-black">✅ FOTO / BUKTI SIAP</span><br><span class="text-[9px] mt-1 text-slate-500">${input.files[0].name}</span>`; 
+    if (!input.files || !input.files[0]) return;
+    const originalFile = input.files[0];
+
+    const otherId = input.id === 'foto_bukti' ? 'foto_bukti_galeri' : 'foto_bukti';
+    const otherEl = document.getElementById(otherId);
+    if (otherEl) otherEl.value = '';
+
+    const lblEl = document.getElementById('labelFoto');
+    const imgEl = document.getElementById('previewFotoBukti');
+    const iconEl = document.getElementById('iconFotoBukti');
+
+    const myToken = ++buktiSelectToken;
+    selectedBuktiFile = null;
+    if (lblEl) {
+        lblEl.innerHTML = `<span class="text-[#E65C00] font-black">⏳ Mengompres foto...</span><br><span class="text-[9px] mt-1 text-slate-500">Asli: ${formatFileSize(originalFile.size)}</span>`;
     }
-}
+
+    buktiCompressPromise = compressImageFile(originalFile, {
+        maxDimension: 1280,
+        quality: 0.72,
+        maxBytes: 350 * 1024
+    }).then((compressed) => {
+        if (myToken !== buktiSelectToken) return null;
+        selectedBuktiFile = compressed;
+        if (buktiPreviewUrl) URL.revokeObjectURL(buktiPreviewUrl);
+        buktiPreviewUrl = URL.createObjectURL(compressed);
+        if (imgEl) {
+            imgEl.src = buktiPreviewUrl;
+            imgEl.classList.remove('hidden');
+        }
+        if (iconEl) iconEl.classList.add('hidden');
+        if (lblEl) {
+            lblEl.innerHTML = `<span class="text-green-600 font-black">✅ FOTO SIAP (TERKOMPRES)</span><br><span class="text-[9px] mt-1 text-slate-500">${formatFileSize(originalFile.size)} ➔ ${formatFileSize(compressed.size)}</span>`;
+        }
+        return compressed;
+    }).catch(() => {
+        if (myToken !== buktiSelectToken) return null;
+        selectedBuktiFile = originalFile;
+        if (lblEl) {
+            lblEl.innerHTML = `<span class="text-green-600 font-black">✅ FOTO SIAP</span><br><span class="text-[9px] mt-1 text-slate-500">${escapeHtmlText(originalFile.name)} (${formatFileSize(originalFile.size)})</span>`;
+        }
+        return originalFile;
+    });
+};
 
 window.toggleJanjiBayar = function() {
-    const val = document.getElementById('hasil_tindak_lanjut').value; 
-    const wrapDate = document.getElementById('wrapper_janji_bayar'); 
+    const val = document.getElementById('hasil_tindak_lanjut').value;
+    const wrapDate = document.getElementById('wrapper_janji_bayar');
     const wrapNominal = document.getElementById('wrapper_nominal');
-    
-    if(val.includes('Janji') || val.includes('Cicil')) { 
-        wrapDate.style.display = 'block'; 
-    } else { 
-        wrapDate.style.display = 'none'; 
-        document.getElementById('tgl_janji').value = ''; 
+
+    if (val.includes('Janji') || val.includes('Cicil')) {
+        wrapDate.style.display = 'block';
+    } else {
+        wrapDate.style.display = 'none';
+        document.getElementById('tgl_janji').value = '';
     }
 
-    if(val.includes('Janji') || val.includes('Sebagian') || val.includes('Lunas') || val.includes('Cicil')) { 
-        wrapNominal.style.display = 'block'; 
-    } else { 
-        wrapNominal.style.display = 'none'; 
-        document.getElementById('nominal_bayar').value = ''; 
+    if (val.includes('Janji') || val.includes('Sebagian') || val.includes('Lunas') || val.includes('Cicil')) {
+        wrapNominal.style.display = 'block';
+    } else {
+        wrapNominal.style.display = 'none';
+        document.getElementById('nominal_bayar').value = '';
     }
-}
+};
 
 // ==========================================
-// 5. PROSES UPLOAD, HISTORY, DAILY LOG OTOMATIS & DAILY LOG MANUAL
+// 5. PROSES UPLOAD (COMPRESSED), TITIP PESAN, HISTORY & DAILY LOG
 // ==========================================
 document.getElementById('formLogAktivitas')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1689,15 +1877,30 @@ document.getElementById('formLogAktivitas')?.addEventListener('submit', async (e
     const penugasanId = document.getElementById('hidden_penugasan_id').value;
     const statusVal = document.getElementById('hasil_tindak_lanjut').value;
     const tglJanjiVal = document.getElementById('tgl_janji').value;
-    const catatanVal = document.getElementById('catatan').value;
+    const titipPesanVal = (document.getElementById('titip_pesan')?.value || '').trim();
+    const catatanRaw = (document.getElementById('catatan')?.value || '').trim();
+    const catatanVal = titipPesanVal
+        ? `${catatanRaw}\n[Titip Pesan]: ${titipPesanVal}`
+        : catatanRaw;
     const waktuVal = document.getElementById('waktu_eksekusi').value;
 
     const nominalRaw = document.getElementById('nominal_bayar').value.replace(/\D/g, '');
     const nominalVal = nominalRaw ? parseInt(nominalRaw, 10) : null;
 
-    const fileBukti = document.getElementById('foto_bukti').files[0];
+    if (buktiCompressPromise) {
+        btn.innerHTML = "⏳ MENYELESAIKAN KOMPRESI...";
+        btn.disabled = true;
+        await buktiCompressPromise;
+    }
 
-    if(!fileBukti) {
+    let fileBukti = selectedBuktiFile
+        || document.getElementById('foto_bukti')?.files?.[0]
+        || document.getElementById('foto_bukti_galeri')?.files?.[0]
+        || null;
+
+    if (!fileBukti) {
+        btn.innerHTML = "🚀 SIMPAN & SELESAIKAN";
+        btn.disabled = false;
         alert("❌ WAJIB MENGAMBIL FOTO / UPLOAD BUKTI LOKASI!");
         return;
     }
@@ -1710,12 +1913,25 @@ document.getElementById('formLogAktivitas')?.addEventListener('submit', async (e
     btn.disabled = true;
 
     try {
-        const fileExt = fileBukti.name.split('.').pop();
+        if (fileBukti !== selectedBuktiFile) {
+            fileBukti = await compressImageFile(fileBukti, {
+                maxDimension: 1280,
+                quality: 0.72,
+                maxBytes: 350 * 1024
+            });
+        }
+
+        const rawExt = (fileBukti.name || '').includes('.') ? fileBukti.name.split('.').pop().toLowerCase() : '';
+        const fileExt = fileBukti.type === 'image/jpeg' ? 'jpg' : (rawExt || 'jpg');
         const fileName = `bukti_${penugasanId}_${Date.now()}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage
             .from('bukti_kunjungan')
-            .upload(fileName, fileBukti, { cacheControl: '3600', upsert: false });
+            .upload(fileName, fileBukti, {
+                cacheControl: '3600',
+                upsert: false,
+                contentType: fileBukti.type || 'image/jpeg'
+            });
 
         if (uploadError) throw new Error("Gagal upload foto: " + uploadError.message);
 
@@ -1803,13 +2019,47 @@ document.getElementById('formLogAktivitas')?.addEventListener('submit', async (e
 
 // --- DAILY LOG MANUAL KOLEKTOR ---
 window.previewDailyLogFoto = function(input) {
+    if (!input.files || !input.files[0]) return;
+    const originalFile = input.files[0];
+
+    const otherId = input.id === 'dl_foto' ? 'dl_foto_galeri' : 'dl_foto';
+    const otherEl = document.getElementById(otherId);
+    if (otherEl) otherEl.value = '';
+
     const lbl = document.getElementById('dl_foto_label');
-    if (!lbl) return;
-    if (input.files && input.files[0]) {
-        lbl.innerHTML = `<span class="text-emerald-700 font-black">✅ ${escapeHtmlText(input.files[0].name)}</span>`;
-    } else {
-        lbl.innerText = '📷 Tap untuk unggah foto opsional';
+    const imgEl = document.getElementById('dl_foto_preview');
+
+    const myToken = ++dailyLogSelectToken;
+    selectedDailyLogFile = null;
+    if (lbl) {
+        lbl.innerHTML = `<span class="text-[#E65C00] font-black">⏳ Mengompres foto (${formatFileSize(originalFile.size)})...</span>`;
     }
+
+    dailyLogCompressPromise = compressImageFile(originalFile, {
+        maxDimension: 1280,
+        quality: 0.72,
+        maxBytes: 350 * 1024
+    }).then((compressed) => {
+        if (myToken !== dailyLogSelectToken) return null;
+        selectedDailyLogFile = compressed;
+        if (dailyLogPreviewUrl) URL.revokeObjectURL(dailyLogPreviewUrl);
+        dailyLogPreviewUrl = URL.createObjectURL(compressed);
+        if (imgEl) {
+            imgEl.src = dailyLogPreviewUrl;
+            imgEl.classList.remove('hidden');
+        }
+        if (lbl) {
+            lbl.innerHTML = `<span class="text-emerald-700 font-black">✅ Siap (${formatFileSize(originalFile.size)} ➔ ${formatFileSize(compressed.size)})</span>`;
+        }
+        return compressed;
+    }).catch(() => {
+        if (myToken !== dailyLogSelectToken) return null;
+        selectedDailyLogFile = originalFile;
+        if (lbl) {
+            lbl.innerHTML = `<span class="text-emerald-700 font-black">✅ ${escapeHtmlText(originalFile.name)} (${formatFileSize(originalFile.size)})</span>`;
+        }
+        return originalFile;
+    });
 };
 
 window.onDailyLogDateChange = function() { renderCollectorDailyLogs(); };
@@ -1856,7 +2106,7 @@ function renderCollectorDailyLogs() {
             </div>
             ${l.debitur_nama ? `<p class="text-[10px] font-black text-[#0B1B3D]">${escapeHtmlText(l.debitur_nama)} (${escapeHtmlText(l.client || '-')}) • ${escapeHtmlText(l.status_hasil || '-')}</p>` : ''}
             ${l.lokasi_area ? `<p class="text-[10px] font-bold text-slate-500">📍 ${escapeHtmlText(l.lokasi_area)}</p>` : ''}
-            <p class="text-xs font-semibold text-slate-700 leading-snug">${escapeHtmlText(l.catatan)}</p>
+            <p class="text-xs font-semibold text-slate-700 leading-snug whitespace-pre-line">${escapeHtmlText(l.catatan)}</p>
             ${l.foto_url ? `<a href="${escapeAttr(l.foto_url)}" target="_blank" class="inline-block text-[10px] font-black text-blue-600 hover:underline">🖼️ Lihat Foto</a>` : ''}
         </div>`;
     }).join('');
@@ -1870,8 +2120,6 @@ document.getElementById('formDailyLog')?.addEventListener('submit', async (e) =>
     const jenis = document.getElementById('dl_jenis').value;
     const lokasi = document.getElementById('dl_lokasi').value.trim() || null;
     const catatan = document.getElementById('dl_catatan').value.trim();
-    const fotoInput = document.getElementById('dl_foto');
-    const file = fotoInput?.files ? fotoInput.files[0] : null;
 
     if (!catatan) { alert('Catatan aktivitas wajib diisi.'); return; }
 
@@ -1879,11 +2127,31 @@ document.getElementById('formDailyLog')?.addEventListener('submit', async (e) =>
     btn.innerText = 'Menyimpan Daily Log...';
 
     try {
+        if (dailyLogCompressPromise) {
+            await dailyLogCompressPromise;
+        }
+        let file = selectedDailyLogFile
+            || document.getElementById('dl_foto')?.files?.[0]
+            || document.getElementById('dl_foto_galeri')?.files?.[0]
+            || null;
+
         let fotoUrl = null;
         if (file) {
-            const ext = file.name.split('.').pop();
+            if (file !== selectedDailyLogFile) {
+                file = await compressImageFile(file, {
+                    maxDimension: 1280,
+                    quality: 0.72,
+                    maxBytes: 350 * 1024
+                });
+            }
+            const rawExt = (file.name || '').includes('.') ? file.name.split('.').pop().toLowerCase() : '';
+            const ext = file.type === 'image/jpeg' ? 'jpg' : (rawExt || 'jpg');
             const fName = `dailylog_${userId}_${Date.now()}.${ext}`;
-            const { error: uErr } = await supabase.storage.from('bukti_kunjungan').upload(fName, file, { cacheControl: '3600', upsert: false });
+            const { error: uErr } = await supabase.storage.from('bukti_kunjungan').upload(fName, file, {
+                cacheControl: '3600',
+                upsert: false,
+                contentType: file.type || 'image/jpeg'
+            });
             if (uErr) throw new Error('Gagal unggah foto: ' + uErr.message);
             const { data: { publicUrl } } = supabase.storage.from('bukti_kunjungan').getPublicUrl(fName);
             fotoUrl = publicUrl;
@@ -1907,8 +2175,7 @@ document.getElementById('formDailyLog')?.addEventListener('submit', async (e) =>
 
         alert('✅ Daily Log berhasil disimpan & masuk ke Admin.');
         e.target.reset();
-        const lbl = document.getElementById('dl_foto_label');
-        if (lbl) lbl.innerText = '📷 Tap untuk unggah foto opsional';
+        resetDailyLogFotoUI();
         await loadCollectorDailyLogs();
     } catch (err) {
         alert('❌ Gagal menyimpan Daily Log: ' + err.message);
@@ -1917,4 +2184,3 @@ document.getElementById('formDailyLog')?.addEventListener('submit', async (e) =>
         btn.innerText = '💾 Simpan Daily Log';
     }
 });
-

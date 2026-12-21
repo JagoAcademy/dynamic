@@ -131,10 +131,15 @@
                </div>
                <div>
                    <label class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Foto Aktivitas / Selfie (Opsional)</label>
-                   <div class="border-2 border-dashed border-slate-300 bg-slate-50 rounded-xl p-4 text-center cursor-pointer hover:bg-slate-100" onclick="document.getElementById('dl_foto').click()">
-                       <span id="dl_foto_label" class="text-[10px] font-bold text-slate-500 uppercase">📷 Tap untuk unggah foto opsional</span>
+                   <div class="border-2 border-dashed border-slate-300 bg-slate-50 rounded-xl p-4 text-center cursor-pointer hover:bg-slate-100 transition-colors" onclick="document.getElementById('dl_foto').click()">
+                       <img id="dl_foto_preview" src="" alt="Preview Daily Log" class="hidden w-full max-h-40 object-cover rounded-lg mb-2 border border-slate-200 mx-auto">
+                       <span id="dl_foto_label" class="text-[10px] font-bold text-slate-500 uppercase">📷 Tap untuk Buka Kamera (Auto Kompres)</span>
                    </div>
-                   <input type="file" id="dl_foto" accept="image/*" class="hidden" onchange="previewDailyLogFoto(this)">
+                   <button type="button" onclick="document.getElementById('dl_foto_galeri').click()" class="mt-2 w-full bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 rounded-xl py-2 text-[10px] font-black uppercase tracking-wider transition-colors active:scale-95">
+                       📁 Pilih dari Galeri
+                   </button>
+                   <input type="file" id="dl_foto" accept="image/*" capture="environment" class="hidden" onchange="previewDailyLogFoto(this)">
+                   <input type="file" id="dl_foto_galeri" accept="image/*" class="hidden" onchange="previewDailyLogFoto(this)">
                </div>
                <button type="submit" id="btnSubmitDailyLog" class="w-full bg-[#E65C00] hover:bg-orange-600 text-white font-black text-xs py-3.5 rounded-xl uppercase tracking-wider shadow-sm active:scale-95">💾 Simpan Daily Log</button>
            </form>
@@ -251,16 +256,29 @@
                  <!-- UPLOAD FOTO ATAU BUKTI -->
                  <div>
                      <label class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Bukti Foto / Transfer (Wajib)</label>
-                     
-                     <div class="w-full border-2 border-dashed border-slate-300 bg-slate-50 rounded-xl p-6 text-center cursor-pointer hover:bg-slate-100 transition-colors shadow-inner" onclick="document.getElementById('foto_bukti').click()">
-                         <span class="text-3xl block mb-2">📸</span>
-                         <span class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block leading-relaxed" id="labelFoto">Buka Kamera<br>Atau Upload Bukti Bayar</span>
+
+                     <div id="boxFotoBukti" class="w-full border-2 border-dashed border-slate-300 bg-slate-50 rounded-xl p-5 text-center cursor-pointer hover:bg-slate-100 transition-colors shadow-inner" onclick="document.getElementById('foto_bukti').click()">
+                         <img id="previewFotoBukti" src="" alt="Preview Bukti" class="hidden w-full max-h-44 object-cover rounded-lg mb-2.5 border border-slate-200 mx-auto">
+                         <span id="iconFotoBukti" class="text-3xl block mb-2">📸</span>
+                         <span class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block leading-relaxed" id="labelFoto">Tap untuk Buka Kamera<br>(Otomatis Dikompres)</span>
                      </div>
-                     
-                     <input type="file" id="foto_bukti" accept="image/*" required class="hidden" onchange="previewFileName(this)">
+
+                     <button type="button" onclick="document.getElementById('foto_bukti_galeri').click()" class="mt-2 w-full bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 rounded-xl py-2 text-[10px] font-black uppercase tracking-wider transition-colors active:scale-95">
+                         📁 Pilih dari Galeri (Bukti Transfer)
+                     </button>
+
+                     <input type="file" id="foto_bukti" accept="image/*" capture="environment" class="hidden" onchange="previewFileName(this)">
+                     <input type="file" id="foto_bukti_galeri" accept="image/*" class="hidden" onchange="previewFileName(this)">
                  </div>
 
-                 <!-- CATATAN TAMBAHAN -->
+                 <!-- TITIP PESAN -->
+                 <div>
+                     <label class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Titip Pesan (Opsional)</label>
+                     <textarea id="titip_pesan" rows="2" placeholder="Cth: Dititipkan ke Ibu/Satpam/Tetangga (nama & hubungan), isi pesan agar segera hubungi..." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs focus:ring-2 focus:ring-[#E65C00] outline-none font-medium shadow-inner"></textarea>
+                 </div>
+
+                 
+<!-- CATATAN TAMBAHAN -->
                  <div>
                      <label class="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">Catatan Tambahan</label>
                      <textarea id="catatan" required placeholder="Tuliskan ringkasan negosiasi atau bukti..." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs focus:ring-2 focus:ring-[#E65C00] outline-none min-h-[100px] font-medium shadow-inner"></textarea>
