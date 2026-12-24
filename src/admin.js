@@ -3152,6 +3152,25 @@ const EXPORT_LIMITS = {
 
 let exportDateInitialized = false;
 
+function normClientKey(val) {
+    return String(val || '').trim().toLowerCase();
+}
+
+function getClientDisplayName(rawClient, mode) {
+    const clean = String(rawClient || '').trim();
+    if (!clean || clean === '-') {
+        return mode === 'dailylog' ? 'Tanpa Client / Umum' : 'Tanpa Client';
+    }
+    return clean;
+}
+
+function cleanFilePart(val) {
+    return String(val || '')
+        .replace(/[\\/:*?"<>|()]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function toLocalDateKey(val) {
     if (!val) return '';
     const s = String(val).trim();
@@ -3227,6 +3246,40 @@ function isStatusGagal(s) {
 function isStatusTitip(s) { return String(s || '').toLowerCase().includes('titip'); }
 function isStatusMenunggu(s) { const l = String(s || '').trim().toLowerCase(); return !l || l === 'ditugaskan'; }
 
+function splitReportRowsByCategory(rows) {
+    const ptp = [];
+    const cicilLunas = [];
+    const titip = [];
+    const gagal = [];
+    const menunggu = [];
+    const lainnya = [];
+
+    for (const r of rows) {
+        const lunas = isStatusLunas(r.status);
+        const cicil = isStatusCicil(r.status);
+        const ptpFlag = isStatusPtp(r.status);
+        const gagalFlag = isStatusGagal(r.status);
+        const titipFlag = isStatusTitip(r.status) || Boolean(r.titipPesan);
+        const waitFlag = isStatusMenunggu(r.status);
+
+        if (lunas || cicil) cicilLunas.push(r);
+        else if (ptpFlag) ptp.push(r);
+        else if (gagalFlag) gagal.push(r);
+        else if (waitFlag) menunggu.push(r);
+        else if (!titipFlag) lainnya.push(r);
+
+        if (titipFlag) titip.push(r);
+    }
+
+    cicilLunas.sort((a, b) => {
+        const aL = isStatusLunas(a.status) ? 0 : 1;
+        const bL = isStatusLunas(b.status) ? 0 : 1;
+        return aL - bL;
+    });
+
+    return { ptp, cicilLunas, titip, gagal, menunggu, lainnya };
+}
+
 function setExportLoading(show, text = 'Menyiapkan export...') {
     const loadingUI = document.getElementById('global-loading');
     const txtEl = document.getElementById('loading-text');
@@ -3273,14 +3326,25 @@ function populateExportDropdowns() {
     const selClient = document.getElementById('exp_client');
     if (selClient) {
         const prev = selClient.value || 'ALL';
-        const clientSet = new Set();
-        globalDebitur.forEach(d => { if (d.client && d.client !== '-') clientSet.add(String(d.client).trim()); });
-        globalHistory.forEach(h => { if (h.client && h.client !== '-') clientSet.add(String(h.client).trim()); });
-        globalDailyLogs.forEach(l => { if (l.client && l.client !== '-') clientSet.add(String(l.client).trim()); });
-        const clients = Array.from(clientSet).sort((a, b) => a.localeCompare(b));
+        const clientMap = new Map();
+        const addClient = (raw) => {
+            const clean = String(raw || '').trim();
+            if (!clean || clean === '-') return;
+            const key = normClientKey(clean);
+            if (!clientMap.has(key)) clientMap.set(key, clean);
+        };
+        globalDebitur.forEach(d => addClient(d.client));
+        globalHistory.forEach(h => addClient(h.client));
+        globalDailyLogs.forEach(l => addClient(l.client));
+        const clients = Array.from(clientMap.values()).sort((a, b) => a.localeCompare(b));
         selClient.innerHTML = '<option value="ALL">Semua Client / Bank</option>' +
             clients.map(c => `<option value="${escapeAttr(c)}">${escapeHtmlText(c)}</option>`).join('');
-        if (prev === 'ALL' || clients.includes(prev)) selClient.value = prev;
+        if (prev === 'ALL') {
+            selClient.value = 'ALL';
+        } else {
+            const matchPrev = clients.find(c => normClientKey(c) === normClientKey(prev));
+            selClient.value = matchPrev || 'ALL';
+        }
     }
 
     const selKol = document.getElementById('exp_kolektor');
@@ -3355,14 +3419,31 @@ function getExportFilterSubtitle(filters) {
     return parts.join(' | ');
 }
 
+function getStatusShortLabel() {
+    const stEl = document.getElementById('exp_status');
+    const stVal = (stEl?.value || 'ALL').trim();
+    const stTxt = (stEl?.selectedOptions?.[0]?.textContent || stVal).trim();
+    let label = stTxt;
+    if (stVal === 'ALL') label = 'Semua Status';
+    else if (stVal === 'Sudah Dikerjakan') label = 'Semua Status Sudah Dikerjakan';
+    else if (/janji bayar/i.test(stTxt)) label = 'PTP';
+    else if (/gagal|invalid/i.test(stTxt)) label = 'Invalid';
+    else if (/lunas/i.test(stTxt)) label = 'Lunas';
+    else if (/cicil/i.test(stTxt)) label = 'Cicil';
+    else if (/titip pesan/i.test(stTxt)) label = 'Titip Pesan';
+    else if (/menunggu|ditugaskan/i.test(stTxt)) label = 'Menunggu';
+    return cleanFilePart(label) || 'Semua Status';
+}
+
 function getFilteredDailyLogs(filters) {
     if (!dailyLogsTableReady) return [];
+    const targetClientKey = filters.client === 'ALL' ? '' : normClientKey(filters.client);
     return globalDailyLogs.filter(l => {
         const dtKey = toLocalDateKey(l.tanggal) || toLocalDateKey(l.created_at);
         if (filters.from && (!dtKey || dtKey < filters.from)) return false;
         if (filters.to && (!dtKey || dtKey > filters.to)) return false;
         if (filters.kolektor !== 'ALL' && String(l.collector_id || '') !== String(filters.kolektor)) return false;
-        if (filters.client !== 'ALL' && String(l.client || '').trim() !== filters.client) return false;
+        if (targetClientKey && normClientKey(l.client) !== targetClientKey) return false;
         if (filters.mode === 'dailylog' && filters.dlSumber !== 'ALL' && String(l.sumber || 'manual') !== filters.dlSumber) return false;
         return true;
     }).map(l => {
@@ -3377,7 +3458,7 @@ function getFilteredDailyLogs(filters) {
             lokasiArea: l.lokasi_area || '',
             debiturId: l.debitur_id ? String(l.debitur_id) : '',
             debiturName: l.debitur_nama || '',
-            client: l.client || '',
+            client: String(l.client || '').trim() || '-',
             status: l.status_hasil || '',
             titipPesan: split.titipPesan,
             catatan: split.catatan,
@@ -3401,6 +3482,7 @@ function getExportDataset(filters) {
     const activeByDeb = new Map();
     for (const p of globalPenugasan) activeByDeb.set(String(p.debitur_id), p);
 
+    const targetClientKey = filters.client === 'ALL' ? '' : normClientKey(filters.client);
     const now = new Date();
     let rows = [];
 
@@ -3415,7 +3497,7 @@ function getExportDataset(filters) {
             if (filters.kolektor !== 'ALL' && String(h.collector_id || '') !== String(filters.kolektor)) return false;
             const dbt = debiturById.get(String(h.debitur_id));
             const rowClient = String(h.client || (dbt ? dbt.client : '') || '').trim();
-            if (filters.client !== 'ALL' && rowClient !== filters.client) return false;
+            if (targetClientKey && normClientKey(rowClient) !== targetClientKey) return false;
             if (filters.aksi !== 'ALL' && String(h.aksi || '') !== filters.aksi) return false;
 
             const activeTask = activeByDeb.get(String(h.debitur_id));
@@ -3458,7 +3540,7 @@ function getExportDataset(filters) {
                 waktuTampil: h.waktu_eksekusi || formatDateTimeIndo(h.created_at),
                 collectorId: String(h.collector_id || ''),
                 collectorName: h.collector_name || 'Tanpa Nama',
-                client: h.client || (dbt ? dbt.client : '-'),
+                client: String(h.client || (dbt ? dbt.client : '') || '').trim() || '-',
                 debiturId: String(h.debitur_id || ''),
                 debiturName: h.debitur_nama || (dbt ? dbt.name : 'Debitur'),
                 userIdCard: dbt ? (dbt.user_id_card || dbt.nik || '-') : '-',
@@ -3487,7 +3569,7 @@ function getExportDataset(filters) {
             if (filters.kolektor !== 'ALL' && String(p.collector_id || '') !== String(filters.kolektor)) return false;
             const dbt = debiturById.get(String(p.debitur_id));
             const rowClient = String(dbt ? (dbt.client || '') : '').trim();
-            if (filters.client !== 'ALL' && rowClient !== filters.client) return false;
+            if (targetClientKey && normClientKey(rowClient) !== targetClientKey) return false;
 
             const pKatRaw = String(p.kategori_penugasan || '').toLowerCase();
             let rowKat = 'Reguler';
@@ -3518,13 +3600,14 @@ function getExportDataset(filters) {
             if (pKatRaw === 'sudah cicil' || isStatusCicil(p.status)) rowKat = 'Sudah Cicil';
             else if (pKatRaw === 'perpanjang') rowKat = 'Perpanjang';
             else if (isTaskNewThisMonth(p)) rowKat = 'Baru';
+            const stText = p.status || 'Ditugaskan';
 
             return {
                 tanggalKey: toLocalDateKey(p.updated_at || p.created_at),
-                waktuTampil: p.waktu_eksekusi || formatDateTimeIndo(p.updated_at || p.created_at),
+                waktuTampil: p.waktu_eksekusi || (isStatusMenunggu(stText) ? '-' : formatDateTimeIndo(p.updated_at || p.created_at)),
                 collectorId: String(p.collector_id || ''),
                 collectorName: col ? col.name : 'Kolektor Dihapus',
-                client: dbt ? (dbt.client || '-') : '-',
+                client: dbt ? (String(dbt.client || '').trim() || '-') : '-',
                 debiturId: String(p.debitur_id || ''),
                 debiturName: dbt ? dbt.name : 'Data Dihapus',
                 userIdCard: dbt ? (dbt.user_id_card || dbt.nik || '-') : '-',
@@ -3533,7 +3616,7 @@ function getExportDataset(filters) {
                 diskonText: dbt ? formatDiskonShort(dbt) : '',
                 kategori: rowKat,
                 aksi: 'Penugasan Aktif',
-                status: p.status || 'Ditugaskan',
+                status: stText,
                 tglJanji: p.tanggal_janji_bayar || '',
                 tenggatBaru: p.tenggat_waktu ? formatDateIndoShort(p.tenggat_waktu) : '',
                 nominal: (p.nominal_bayar !== null && p.nominal_bayar !== undefined && p.nominal_bayar !== '') ? Number(p.nominal_bayar) : null,
@@ -3552,7 +3635,7 @@ function getExportDataset(filters) {
     return { invalidDateRange: false, tableReady: true, rows, extraDailyLogs, uniquePhotoUrls: photos };
 }
 
-function buildCollectorKpi(rows, mode) {
+function buildClientKpi(rows, mode) {
     const map = new Map();
     const totals = {
         total: 0,
@@ -3571,10 +3654,11 @@ function buildCollectorKpi(rows, mode) {
     };
 
     for (const r of rows) {
-        const key = r.collectorName || 'Tanpa Nama';
+        const displayName = getClientDisplayName(r.client, mode);
+        const key = normClientKey(displayName);
         if (!map.has(key)) {
             map.set(key, {
-                name: key,
+                name: displayName,
                 total: 0,
                 kunjungan: 0,
                 menunggu: 0,
@@ -3637,16 +3721,18 @@ function updateExportPerfBanner(dataset, filters) {
     }
 
     const primaryCount = dataset.rows.length;
-    const excelTotal = primaryCount + (filters.includeDlSheet ? dataset.extraDailyLogs.length : 0);
+    const cats = filters.mode !== 'dailylog' ? splitReportRowsByCategory(dataset.rows) : null;
+    const extraCatRows = cats ? (cats.ptp.length + cats.cicilLunas.length + cats.titip.length + cats.gagal.length) : 0;
+    const excelTotal = primaryCount + extraCatRows + (filters.includeDlSheet ? dataset.extraDailyLogs.length : 0);
     const photoCount = dataset.uniquePhotoUrls.length;
 
     const dangerNotes = [];
     const warnNotes = [];
 
-    if (excelTotal > EXPORT_LIMITS.excelDanger) dangerNotes.push(`Excel ${excelTotal.toLocaleString('id-ID')} baris (rawan lag/freeze)`);
-    else if (excelTotal > EXPORT_LIMITS.excelWarn) warnNotes.push(`Excel ${excelTotal.toLocaleString('id-ID')} baris (agak lambat)`);
+    if (excelTotal > EXPORT_LIMITS.excelDanger) dangerNotes.push(`Excel total lintas sheet ${excelTotal.toLocaleString('id-ID')} baris (rawan lag/freeze)`);
+    else if (excelTotal > EXPORT_LIMITS.excelWarn) warnNotes.push(`Excel total lintas sheet ${excelTotal.toLocaleString('id-ID')} baris (agak lambat)`);
 
-    if (primaryCount > EXPORT_LIMITS.pdfDanger) dangerNotes.push(`PDF ${primaryCount.toLocaleString('id-ID')} baris (rawan hang / halaman terpotong)`);
+    if (primaryCount > EXPORT_LIMITS.pdfDanger) dangerNotes.push(`PDF ${primaryCount.toLocaleString('id-ID')} baris (baris Menunggu diringkas otomatis bila > ${EXPORT_LIMITS.pdfDanger})`);
     else if (primaryCount > EXPORT_LIMITS.pdfWarn) warnNotes.push(`PDF ${primaryCount.toLocaleString('id-ID')} baris (banyak halaman, agak lama)`);
 
     if (filters.pdfWithPhoto) {
@@ -3672,7 +3758,7 @@ function updateExportPerfBanner(dataset, filters) {
 window.runExportPreview = function() {
     const filters = getExportFilters();
     const dataset = getExportDataset(filters);
-    const { totals } = buildCollectorKpi(dataset.rows, filters.mode);
+    const { kpiList, totals } = buildClientKpi(dataset.rows, filters.mode);
 
     updateExportPerfBanner(dataset, filters);
 
@@ -3697,7 +3783,7 @@ window.runExportPreview = function() {
     }
 
     const metaEl = document.getElementById('exp_preview_meta');
-    if (metaEl) metaEl.innerText = `${dataset.rows.length.toLocaleString('id-ID')} data ditemukan`;
+    if (metaEl) metaEl.innerText = `${dataset.rows.length.toLocaleString('id-ID')} data • ${kpiList.length} client/bank`;
 
     const container = document.getElementById('exp_preview_container');
     if (!container) return;
@@ -3707,18 +3793,75 @@ window.runExportPreview = function() {
         return;
     }
 
+    const kpiPreviewHtml = filters.mode === 'dailylog'
+        ? `<div class="mb-4">
+            <p class="text-[10px] font-black text-[#0B1B3D] uppercase tracking-wider mb-1.5">Ringkasan Per Client / Bank</p>
+            <table class="w-full text-left border-collapse min-w-[540px] border border-slate-200">
+                <thead><tr class="bg-[#0B1B3D] text-white text-[10px] font-black uppercase">
+                    <th class="p-2">Client / Bank</th><th class="p-2 text-center">Total Log</th><th class="p-2 text-center">Manual</th><th class="p-2 text-center">Otomatis</th><th class="p-2 text-center">Foto</th>
+                </tr></thead>
+                <tbody class="divide-y divide-slate-100 text-[11px]">
+                    ${kpiList.map(k => `<tr>
+                        <td class="p-2 font-black text-[#0B1B3D]">${escapeHtmlText(k.name)}</td>
+                        <td class="p-2 text-center font-bold">${k.total}</td>
+                        <td class="p-2 text-center">${k.manual}</td>
+                        <td class="p-2 text-center">${k.auto}</td>
+                        <td class="p-2 text-center">${k.foto}</td>
+                    </tr>`).join('')}
+                    <tr class="bg-slate-100 font-black">
+                        <td class="p-2">TOTAL</td><td class="p-2 text-center">${totals.total}</td><td class="p-2 text-center">${totals.manual}</td><td class="p-2 text-center">${totals.auto}</td><td class="p-2 text-center">${totals.foto}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>`
+        : `<div class="mb-4">
+            <p class="text-[10px] font-black text-[#0B1B3D] uppercase tracking-wider mb-1.5">Ringkasan Per Client / Bank</p>
+            <table class="w-full text-left border-collapse min-w-[760px] border border-slate-200">
+                <thead><tr class="bg-[#0B1B3D] text-white text-[10px] font-black uppercase">
+                    <th class="p-2">Client / Bank</th><th class="p-2 text-center">Total</th><th class="p-2 text-center">Kunj.</th><th class="p-2 text-center">Menunggu</th><th class="p-2 text-center">PTP</th><th class="p-2 text-center">Cicil</th><th class="p-2 text-center">Lunas</th><th class="p-2 text-center">Titip</th><th class="p-2 text-center">Invalid</th><th class="p-2 text-right">Nominal Masuk</th>
+                </tr></thead>
+                <tbody class="divide-y divide-slate-100 text-[11px]">
+                    ${kpiList.map(k => `<tr>
+                        <td class="p-2 font-black text-[#0B1B3D]">${escapeHtmlText(k.name)}</td>
+                        <td class="p-2 text-center font-bold">${k.total}</td>
+                        <td class="p-2 text-center">${k.kunjungan}</td>
+                        <td class="p-2 text-center">${k.menunggu}</td>
+                        <td class="p-2 text-center">${k.ptp}</td>
+                        <td class="p-2 text-center">${k.cicil}</td>
+                        <td class="p-2 text-center">${k.lunas}</td>
+                        <td class="p-2 text-center">${k.titip}</td>
+                        <td class="p-2 text-center">${k.gagal}</td>
+                        <td class="p-2 text-right font-bold text-emerald-700 whitespace-nowrap">${formatRupiahDisplay(k.nominalMasuk)}</td>
+                    </tr>`).join('')}
+                    <tr class="bg-slate-100 font-black">
+                        <td class="p-2">TOTAL</td>
+                        <td class="p-2 text-center">${totals.total}</td>
+                        <td class="p-2 text-center">${totals.kunjungan}</td>
+                        <td class="p-2 text-center">${totals.menunggu}</td>
+                        <td class="p-2 text-center">${totals.ptp}</td>
+                        <td class="p-2 text-center">${totals.cicil}</td>
+                        <td class="p-2 text-center">${totals.lunas}</td>
+                        <td class="p-2 text-center">${totals.titip}</td>
+                        <td class="p-2 text-center">${totals.gagal}</td>
+                        <td class="p-2 text-right text-emerald-800 whitespace-nowrap">${formatRupiahDisplay(totals.nominalMasuk)}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>`;
+
     const sample = dataset.rows.slice(0, 15);
     if (filters.mode === 'dailylog') {
-        container.innerHTML = `<table class="w-full text-left border-collapse min-w-[680px]">
+        container.innerHTML = kpiPreviewHtml + `<table class="w-full text-left border-collapse min-w-[680px]">
             <thead><tr class="bg-slate-50 text-[10px] font-black text-slate-500 uppercase border-b border-slate-200">
-                <th class="p-2.5">Tanggal / Waktu</th><th class="p-2.5">Kolektor</th><th class="p-2.5">Sumber</th><th class="p-2.5">Debitur / Klien</th><th class="p-2.5">Titip Pesan & Catatan</th><th class="p-2.5">Foto</th>
+                <th class="p-2.5">Tanggal / Waktu</th><th class="p-2.5">Client / Bank</th><th class="p-2.5">Kolektor</th><th class="p-2.5">Sumber</th><th class="p-2.5">Debitur</th><th class="p-2.5">Titip Pesan & Catatan</th><th class="p-2.5">Foto</th>
             </tr></thead>
             <tbody class="divide-y divide-slate-100 text-[11px]">
                 ${sample.map(r => `<tr>
                     <td class="p-2.5 font-bold text-slate-600 whitespace-nowrap">${escapeHtmlText(r.waktuTampil)}</td>
-                    <td class="p-2.5 font-black text-[#0B1B3D]">${escapeHtmlText(r.collectorName)}</td>
+                    <td class="p-2.5 font-black text-[#0B1B3D]">${escapeHtmlText(getClientDisplayName(r.client, 'dailylog'))}</td>
+                    <td class="p-2.5 font-semibold text-slate-700">${escapeHtmlText(r.collectorName)}</td>
                     <td class="p-2.5"><span class="px-2 py-0.5 rounded text-[9px] font-black border ${r.sumber === 'otomatis_kunjungan' ? 'bg-orange-50 text-[#E65C00] border-orange-200' : 'bg-blue-50 text-blue-700 border-blue-200'}">${escapeHtmlText(r.jenisAktivitas)}</span></td>
-                    <td class="p-2.5 text-slate-600 font-semibold">${r.debiturName ? `${escapeHtmlText(r.debiturName)} (${escapeHtmlText(r.client || '-')})` : '-'}</td>
+                    <td class="p-2.5 text-slate-600 font-semibold">${r.debiturName ? escapeHtmlText(r.debiturName) : '-'}</td>
                     <td class="p-2.5 text-slate-700 max-w-[260px]">${r.titipPesan ? `<span class="block text-[10px] font-black text-amber-700">[Titip]: ${escapeHtmlText(r.titipPesan)}</span>` : ''}<span class="line-clamp-2">${escapeHtmlText(r.catatan || '-')}</span></td>
                     <td class="p-2.5">${r.fotoUrl ? `<button type="button" onclick="openFotoPreview('${escapeAttr(r.fotoUrl)}', '${escapeAttr(r.collectorName)}')" class="text-[10px] font-black text-blue-600 hover:underline">Lihat</button>` : '-'}</td>
                 </tr>`).join('')}
@@ -3727,15 +3870,15 @@ window.runExportPreview = function() {
         return;
     }
 
-    container.innerHTML = `<table class="w-full text-left border-collapse min-w-[780px]">
+    container.innerHTML = kpiPreviewHtml + `<table class="w-full text-left border-collapse min-w-[780px]">
         <thead><tr class="bg-slate-50 text-[10px] font-black text-slate-500 uppercase border-b border-slate-200">
-            <th class="p-2.5">Waktu</th><th class="p-2.5">Kolektor</th><th class="p-2.5">Client & Debitur</th><th class="p-2.5">Aksi / Status</th><th class="p-2.5">Nominal</th><th class="p-2.5">Titip Pesan</th><th class="p-2.5">Catatan</th><th class="p-2.5">Foto</th>
+            <th class="p-2.5">Waktu</th><th class="p-2.5">Client / Kolektor</th><th class="p-2.5">Debitur</th><th class="p-2.5">Aksi / Status</th><th class="p-2.5">Nominal</th><th class="p-2.5">Titip Pesan</th><th class="p-2.5">Catatan</th><th class="p-2.5">Foto</th>
         </tr></thead>
         <tbody class="divide-y divide-slate-100 text-[11px]">
             ${sample.map(r => `<tr>
                 <td class="p-2.5 font-bold text-slate-600 whitespace-nowrap">${escapeHtmlText(r.waktuTampil)}</td>
-                <td class="p-2.5 font-black text-[#0B1B3D]">${escapeHtmlText(r.collectorName)}</td>
-                <td class="p-2.5"><span class="font-black text-[#0B1B3D] block uppercase">${escapeHtmlText(r.debiturName)}</span><span class="text-[10px] font-bold text-slate-400">${escapeHtmlText(r.client)} | ${escapeHtmlText(r.userIdCard)}</span></td>
+                <td class="p-2.5"><span class="font-black text-[#0B1B3D] block">${escapeHtmlText(r.client)}</span><span class="text-[10px] font-semibold text-slate-500">${escapeHtmlText(r.collectorName)}</span></td>
+                <td class="p-2.5"><span class="font-black text-[#0B1B3D] block uppercase">${escapeHtmlText(r.debiturName)}</span><span class="text-[10px] font-bold text-slate-400">${escapeHtmlText(r.userIdCard)}</span></td>
                 <td class="p-2.5"><span class="text-[9px] font-black uppercase bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded block w-fit mb-0.5">${escapeHtmlText(r.aksi)}</span><span class="text-[10px] font-bold text-blue-700">${escapeHtmlText(r.status)}</span></td>
                 <td class="p-2.5 font-black text-emerald-700 whitespace-nowrap">${r.nominal !== null ? formatRupiahDisplay(r.nominal) : '-'}</td>
                 <td class="p-2.5 text-amber-800 font-semibold max-w-[180px]">${escapeHtmlText(r.titipPesan || '-')}</td>
@@ -3749,13 +3892,17 @@ window.runExportPreview = function() {
 function checkExportGuard(type, dataset, filters) {
     const primaryCount = dataset.rows.length;
     if (type === 'excel') {
+        const cats = filters.mode !== 'dailylog' ? splitReportRowsByCategory(dataset.rows) : null;
+        const extraCatRows = cats ? (cats.ptp.length + cats.cicilLunas.length + cats.titip.length + cats.gagal.length) : 0;
         const extraCount = filters.includeDlSheet ? dataset.extraDailyLogs.length : 0;
-        const totalRows = primaryCount + extraCount;
+        const totalRows = primaryCount + extraCatRows + extraCount;
         if (totalRows > EXPORT_LIMITS.excelDanger) {
             return confirm(
                 `🛑 PERINGATAN LAG / HANG!\n\n` +
-                `Total data yang akan di-export ke Excel: ${totalRows.toLocaleString('id-ID')} baris` +
-                (extraCount > 0 ? ` (${primaryCount.toLocaleString('id-ID')} utama + ${extraCount.toLocaleString('id-ID')} Daily Log)` : '') + `.\n\n` +
+                `Total baris lintas sheet Excel: ${totalRows.toLocaleString('id-ID')} baris` +
+                ` (${primaryCount.toLocaleString('id-ID')} utama` +
+                (extraCatRows > 0 ? ` + ${extraCatRows.toLocaleString('id-ID')} sheet kategori` : '') +
+                (extraCount > 0 ? ` + ${extraCount.toLocaleString('id-ID')} Daily Log` : '') + `).\n\n` +
                 `Di atas ${EXPORT_LIMITS.excelDanger.toLocaleString('id-ID')} baris dapat menimbulkan lag berat, browser macet sementara, atau memori penuh (terutama di HP).\n\n` +
                 `Saran: persempit tanggal, pilih 1 Client/Kolektor, atau matikan centang sheet Daily Log.\n\nTetap lanjut export Excel?`
             );
@@ -3763,7 +3910,7 @@ function checkExportGuard(type, dataset, filters) {
         if (totalRows > EXPORT_LIMITS.excelWarn) {
             return confirm(
                 `⚠️ PERINGATAN DATA BESAR\n\n` +
-                `Total data Excel: ${totalRows.toLocaleString('id-ID')} baris.\n` +
+                `Total baris lintas sheet Excel: ${totalRows.toLocaleString('id-ID')} baris.\n` +
                 `Proses bisa agak lambat beberapa detik di HP.\n\nLanjutkan export?`
             );
         }
@@ -3779,11 +3926,8 @@ function checkExportGuard(type, dataset, filters) {
             `🛑 PERINGATAN KERAS — RISIKO LAG / HANG / CRASH!\n\n` +
             `Data PDF: ${primaryCount.toLocaleString('id-ID')} baris` +
             (filters.pdfWithPhoto ? ` + ${photoCount} foto unik` : '') + `.\n\n` +
-            `Jumlah sebesar ini sangat berisiko membuat:\n` +
-            `• Browser HP hang / crash (RAM penuh)\n` +
-            `• Proses download foto timeout\n` +
-            `• Halaman PDF kosong atau terpotong (batas tinggi canvas browser)\n\n` +
-            `Saran: gunakan Export Excel (.xlsx), matikan centang "Sertakan lampiran foto", atau persempit filter tanggal/klien/kolektor.\n\nTetap paksa lanjut export PDF?`
+            `Pada mode Semua Status dengan data > ${EXPORT_LIMITS.pdfDanger} baris, baris Menunggu akan diringkas otomatis di PDF agar halaman tidak terpotong/hang (gunakan Excel untuk daftar penuh).\n\n` +
+            `Tetap lanjut export PDF?`
         );
     }
     if (isWarn) {
@@ -3795,6 +3939,72 @@ function checkExportGuard(type, dataset, filters) {
         );
     }
     return true;
+}
+
+function buildDetailExcelSheet(rows, filters, emptyMessage) {
+    const detailHeaders = [
+        'No', 'Tanggal', 'Waktu Eksekusi', 'Client / Bank', 'Kolektor', 'Nama Debitur',
+        'User ID / No. Kartu', 'Debitur ID', 'OS (Rp)', 'Info Lunas Diskon',
+        'Kategori', 'Aksi', 'Status', 'Tgl Janji Bayar', 'Perpanjang s/d',
+        'Nominal (Rp)', 'Titip Pesan', 'Catatan Lapangan',
+        filters.mode === 'history' ? 'Oleh (Aktor)' : 'Catatan Admin', 'Link Bukti Foto'
+    ];
+    const body = rows.length > 0
+        ? rows.map((r, i) => [
+            i + 1,
+            safeExcelVal(formatDateIndoShort(r.tanggalKey)),
+            safeExcelVal(r.waktuTampil),
+            safeExcelVal(r.client),
+            safeExcelVal(r.collectorName),
+            safeExcelVal(r.debiturName),
+            safeExcelVal(r.userIdCard),
+            safeExcelVal(r.debiturIdLabel),
+            r.osAmount !== null ? r.osAmount : '',
+            safeExcelVal(r.diskonText),
+            safeExcelVal(r.kategori),
+            safeExcelVal(r.aksi),
+            safeExcelVal(r.status),
+            safeExcelVal(r.tglJanji),
+            safeExcelVal(r.tenggatBaru),
+            r.nominal !== null ? r.nominal : '',
+            safeExcelVal(r.titipPesan),
+            safeExcelVal(r.catatan),
+            safeExcelVal(filters.mode === 'history' ? `${r.aktorRole} (${r.aktorName})` : r.catatanAdmin),
+            safeExcelVal(r.fotoUrl)
+        ])
+        : [[emptyMessage || 'Tidak ada data pada kategori ini.']];
+    const ws = XLSX.utils.aoa_to_sheet([detailHeaders, ...body]);
+    ws['!cols'] = [
+        { wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 24 },
+        { wch: 18 }, { wch: 16 }, { wch: 15 }, { wch: 24 },
+        { wch: 13 }, { wch: 17 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
+        { wch: 15 }, { wch: 28 }, { wch: 36 }, { wch: 22 }, { wch: 34 }
+    ];
+    return ws;
+}
+
+function buildDailyLogExcelSheet(rows, emptyMessage) {
+    const headers = ['No', 'Tanggal', 'Waktu Log', 'Client / Bank', 'Kolektor', 'Sumber', 'Jenis Aktivitas', 'Lokasi/Area', 'Debitur', 'Status Hasil', 'Titip Pesan', 'Catatan', 'Link Foto'];
+    const body = rows.length > 0
+        ? rows.map((r, i) => [
+            i + 1,
+            safeExcelVal(formatDateIndoShort(r.tanggalKey)),
+            safeExcelVal(r.waktuTampil),
+            safeExcelVal(getClientDisplayName(r.client, 'dailylog')),
+            safeExcelVal(r.collectorName),
+            safeExcelVal(r.sumber === 'otomatis_kunjungan' ? 'Otomatis Kunjungan' : 'Manual'),
+            safeExcelVal(r.jenisAktivitas),
+            safeExcelVal(r.lokasiArea),
+            safeExcelVal(r.debiturName),
+            safeExcelVal(r.status),
+            safeExcelVal(r.titipPesan),
+            safeExcelVal(r.catatan),
+            safeExcelVal(r.fotoUrl)
+        ])
+        : [[emptyMessage || 'Tidak ada data Daily Log.']];
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...body]);
+    ws['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 24 }, { wch: 18 }, { wch: 28 }, { wch: 36 }, { wch: 34 }];
+    return ws;
 }
 
 window.exportLaporanExcel = async function() {
@@ -3819,15 +4029,15 @@ window.exportLaporanExcel = async function() {
         const wb = XLSX.utils.book_new();
         const subtitle = getExportFilterSubtitle(filters);
         const exportedAt = new Date().toLocaleString('id-ID');
-        const { kpiList, totals } = buildCollectorKpi(dataset.rows, filters.mode);
+        const { kpiList, totals } = buildClientKpi(dataset.rows, filters.mode);
 
         if (filters.mode === 'dailylog') {
             const kpiAoa = [
-                ['REKAP DAILY LOG KOLEKTOR — AVIANDO COLLECTOR SYSTEM'],
+                ['REKAP DAILY LOG PER CLIENT / BANK — AVIANDO COLLECTOR SYSTEM'],
                 [subtitle],
                 [`Diekspor: ${exportedAt}`],
                 [],
-                ['Nama Kolektor', 'Total Log', 'Log Manual', 'Kunjungan Otomatis', 'Log Dengan Foto'],
+                ['Client / Bank', 'Total Log', 'Log Manual', 'Kunjungan Otomatis', 'Log Dengan Foto'],
                 ...kpiList.map(k => [safeExcelVal(k.name), k.total, k.manual, k.auto, k.foto]),
                 ['TOTAL', totals.total, totals.manual, totals.auto, totals.foto]
             ];
@@ -3835,37 +4045,17 @@ window.exportLaporanExcel = async function() {
             wsKpi['!cols'] = [{ wch: 28 }, { wch: 12 }, { wch: 14 }, { wch: 20 }, { wch: 16 }];
             XLSX.utils.book_append_sheet(wb, wsKpi, 'Ringkasan Daily Log');
 
-            const dlAoa = [
-                ['No', 'Tanggal', 'Waktu Log', 'Kolektor', 'Sumber', 'Jenis Aktivitas', 'Lokasi/Area', 'Debitur', 'Client', 'Status Hasil', 'Titip Pesan', 'Catatan', 'Link Foto'],
-                ...dataset.rows.map((r, i) => [
-                    i + 1,
-                    safeExcelVal(formatDateIndoShort(r.tanggalKey)),
-                    safeExcelVal(r.waktuTampil),
-                    safeExcelVal(r.collectorName),
-                    safeExcelVal(r.sumber === 'otomatis_kunjungan' ? 'Otomatis Kunjungan' : 'Manual'),
-                    safeExcelVal(r.jenisAktivitas),
-                    safeExcelVal(r.lokasiArea),
-                    safeExcelVal(r.debiturName),
-                    safeExcelVal(r.client),
-                    safeExcelVal(r.status),
-                    safeExcelVal(r.titipPesan),
-                    safeExcelVal(r.catatan),
-                    safeExcelVal(r.fotoUrl)
-                ])
-            ];
-            const wsDl = XLSX.utils.aoa_to_sheet(dlAoa);
-            wsDl['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 24 }, { wch: 18 }, { wch: 18 }, { wch: 28 }, { wch: 36 }, { wch: 34 }];
-            XLSX.utils.book_append_sheet(wb, wsDl, 'Detail Daily Log');
+            XLSX.utils.book_append_sheet(wb, buildDailyLogExcelSheet(dataset.rows, 'Tidak ada data Daily Log pada filter ini.'), 'Detail Daily Log');
         } else {
             const kpiNote = filters.mode === 'history'
-                ? 'Catatan: Mode History menghitung setiap aktivitas/laporan yang tercatat.'
-                : 'Catatan: Mode Penugasan Aktif menghitung status terakhir tiap penugasan yang sedang aktif.';
+                ? 'Catatan: Ringkasan per Client/Bank. Mode History menghitung setiap aktivitas/laporan yang tercatat.'
+                : 'Catatan: Ringkasan per Client/Bank. Mode Penugasan Aktif menghitung status terakhir tiap penugasan yang sedang aktif (termasuk Menunggu).';
             const kpiAoa = [
                 [`LAPORAN ${filters.mode === 'history' ? 'AKTIVITAS / HISTORY' : 'PENUGASAN AKTIF'} — ACS`],
                 [subtitle],
                 [`Diekspor: ${exportedAt} | ${kpiNote}`],
                 [],
-                ['Nama Kolektor', 'Total Baris', 'Kunjungan', 'Menunggu', 'Janji Bayar (PTP)', 'Cicil / Sebagian', 'Lunas', 'Ada Titip Pesan', 'Gagal / Invalid', 'Nominal Masuk Lunas+Cicil (Rp)', 'Estimasi PTP (Rp)'],
+                ['Client / Bank', 'Total Baris', 'Kunjungan', 'Menunggu', 'Janji Bayar (PTP)', 'Cicil / Sebagian', 'Lunas', 'Ada Titip Pesan', 'Gagal / Invalid', 'Nominal Masuk Lunas+Cicil (Rp)', 'Estimasi PTP (Rp)'],
                 ...kpiList.map(k => [safeExcelVal(k.name), k.total, k.kunjungan, k.menunggu, k.ptp, k.cicil, k.lunas, k.titip, k.gagal, k.nominalMasuk, k.nominalPtp]),
                 ['TOTAL', totals.total, totals.kunjungan, totals.menunggu, totals.ptp, totals.cicil, totals.lunas, totals.titip, totals.gagal, totals.nominalMasuk, totals.nominalPtp]
             ];
@@ -3873,101 +4063,45 @@ window.exportLaporanExcel = async function() {
             wsKpi['!cols'] = [{ wch: 26 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 17 }, { wch: 16 }, { wch: 10 }, { wch: 15 }, { wch: 15 }, { wch: 26 }, { wch: 18 }];
             XLSX.utils.book_append_sheet(wb, wsKpi, 'Ringkasan KPI');
 
-            const detailHeaders = [
-                'No', 'Tanggal', 'Waktu Eksekusi', 'Kolektor', 'Client / Bank', 'Nama Debitur',
-                'User ID / No. Kartu', 'Debitur ID', 'OS (Rp)', 'Info Lunas Diskon',
-                'Kategori', 'Aksi', 'Status', 'Tgl Janji Bayar', 'Perpanjang s/d',
-                'Nominal (Rp)', 'Titip Pesan', 'Catatan Lapangan',
-                filters.mode === 'history' ? 'Oleh (Aktor)' : 'Catatan Admin', 'Link Bukti Foto'
-            ];
-            const detailRows = dataset.rows.map((r, i) => [
-                i + 1,
-                safeExcelVal(formatDateIndoShort(r.tanggalKey)),
-                safeExcelVal(r.waktuTampil),
-                safeExcelVal(r.collectorName),
-                safeExcelVal(r.client),
-                safeExcelVal(r.debiturName),
-                safeExcelVal(r.userIdCard),
-                safeExcelVal(r.debiturIdLabel),
-                r.osAmount !== null ? r.osAmount : '',
-                safeExcelVal(r.diskonText),
-                safeExcelVal(r.kategori),
-                safeExcelVal(r.aksi),
-                safeExcelVal(r.status),
-                safeExcelVal(r.tglJanji),
-                safeExcelVal(r.tenggatBaru),
-                r.nominal !== null ? r.nominal : '',
-                safeExcelVal(r.titipPesan),
-                safeExcelVal(r.catatan),
-                safeExcelVal(filters.mode === 'history' ? `${r.aktorRole} (${r.aktorName})` : r.catatanAdmin),
-                safeExcelVal(r.fotoUrl)
-            ]);
-            const wsDetail = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailRows]);
-            wsDetail['!cols'] = [
-                { wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 20 }, { wch: 18 }, { wch: 24 },
-                { wch: 18 }, { wch: 16 }, { wch: 15 }, { wch: 24 },
-                { wch: 13 }, { wch: 17 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
-                { wch: 15 }, { wch: 28 }, { wch: 36 }, { wch: 22 }, { wch: 34 }
-            ];
-            XLSX.utils.book_append_sheet(wb, wsDetail, filters.mode === 'history' ? 'Detail Aktivitas' : 'Penugasan Aktif');
+            // Tab utama memuat seluruh baris sesuai filter (termasuk Menunggu di Penugasan Aktif)
+            const mainSheetName = filters.mode === 'history' ? 'Detail Aktivitas' : 'Penugasan Aktif';
+            XLSX.utils.book_append_sheet(wb, buildDetailExcelSheet(dataset.rows, filters, 'Tidak ada data pada filter ini.'), mainSheetName);
+
+            // Tab pecahan kategori (Cicil/Sebagian + Lunas digabung 1 tab, Menunggu tetap di Penugasan Aktif)
+            const cats = splitReportRowsByCategory(dataset.rows);
+            XLSX.utils.book_append_sheet(wb, buildDetailExcelSheet(cats.ptp, filters, 'Tidak ada data Janji Bayar (PTP).'), 'Janji Bayar (PTP)');
+            XLSX.utils.book_append_sheet(wb, buildDetailExcelSheet(cats.cicilLunas, filters, 'Tidak ada data Cicil / Sebagian maupun Lunas.'), 'Cicil & Lunas');
+            XLSX.utils.book_append_sheet(wb, buildDetailExcelSheet(cats.titip, filters, 'Tidak ada data Titip Pesan.'), 'Titip Pesan');
+            XLSX.utils.book_append_sheet(wb, buildDetailExcelSheet(cats.gagal, filters, 'Tidak ada data Gagal / Invalid.'), 'Gagal - Invalid');
 
             if (filters.includeDlSheet) {
-                const dlAoa = dailyLogsTableReady
-                    ? [
-                        ['No', 'Tanggal', 'Waktu Log', 'Kolektor', 'Sumber', 'Jenis Aktivitas', 'Lokasi/Area', 'Debitur', 'Client', 'Status Hasil', 'Titip Pesan', 'Catatan', 'Link Foto'],
-                        ...dataset.extraDailyLogs.map((r, i) => [
-                            i + 1,
-                            safeExcelVal(formatDateIndoShort(r.tanggalKey)),
-                            safeExcelVal(r.waktuTampil),
-                            safeExcelVal(r.collectorName),
-                            safeExcelVal(r.sumber === 'otomatis_kunjungan' ? 'Otomatis Kunjungan' : 'Manual'),
-                            safeExcelVal(r.jenisAktivitas),
-                            safeExcelVal(r.lokasiArea),
-                            safeExcelVal(r.debiturName),
-                            safeExcelVal(r.client),
-                            safeExcelVal(r.status),
-                            safeExcelVal(r.titipPesan),
-                            safeExcelVal(r.catatan),
-                            safeExcelVal(r.fotoUrl)
-                        ])
-                    ]
-                    : [['Tabel daily_logs belum dibuat di Supabase.']];
-                const wsDl = XLSX.utils.aoa_to_sheet(dlAoa);
-                wsDl['!cols'] = [{ wch: 5 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, { wch: 20 }, { wch: 22 }, { wch: 24 }, { wch: 18 }, { wch: 18 }, { wch: 28 }, { wch: 36 }, { wch: 34 }];
+                const wsDl = dailyLogsTableReady
+                    ? buildDailyLogExcelSheet(dataset.extraDailyLogs, 'Tidak ada Daily Log pada filter ini.')
+                    : XLSX.utils.aoa_to_sheet([['Tabel daily_logs belum dibuat di Supabase.']]);
                 XLSX.utils.book_append_sheet(wb, wsDl, 'Daily Log');
             }
         }
 
-        const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
         const fname = (() => {
-      const __rawCustom = (document.getElementById('exp_pdf_filename')?.value || '').trim();
-      const __cleanCustom = __rawCustom.replace(/(\s*\.(xlsx|xls|pdf))+$/i, '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
-      if (__cleanCustom) return __cleanCustom + '.xlsx';
-      const __mode = (document.getElementById('exp_mode')?.value || 'aktif').trim();
-      const __now = new Date();
-      const __p = (n) => String(n).padStart(2, '0');
-      const __tgl = __p(__now.getDate()) + '-' + __p(__now.getMonth() + 1) + '-' + __now.getFullYear();
-      const __jam = __p(__now.getHours()) + '.' + __p(__now.getMinutes());
-      if (__mode === 'dailylog') {
-        return 'Excel (Daily Log) ' + __tgl + ' ' + __jam + '.xlsx';
-      }
-      const __dlBase = document.getElementById('exp_excel_include_dl')?.checked ? 'Dengan Daily Log' : 'Tanpa Daily Log';
-      const __dl = __mode === 'history' ? 'History - ' + __dlBase : __dlBase;
-      const __stEl = document.getElementById('exp_status');
-      const __stVal = (__stEl?.value || 'ALL').trim();
-      const __stTxt = (__stEl?.selectedOptions?.[0]?.textContent || __stVal).trim();
-      let __stLabel = __stTxt;
-      if (__stVal === 'ALL') __stLabel = 'Semua Status';
-      else if (__stVal === 'Sudah Dikerjakan') __stLabel = 'Semua Status Sudah Dikerjakan';
-      else if (/janji bayar/i.test(__stTxt)) __stLabel = 'PTP';
-      else if (/gagal|invalid/i.test(__stTxt)) __stLabel = 'Invalid';
-      else if (/lunas/i.test(__stTxt)) __stLabel = 'Lunas';
-      else if (/cicil/i.test(__stTxt)) __stLabel = 'Cicil';
-      else if (/titip pesan/i.test(__stTxt)) __stLabel = 'Titip Pesan';
-      else if (/menunggu|ditugaskan/i.test(__stTxt)) __stLabel = 'Menunggu';
-      __stLabel = __stLabel.replace(/[\\/:*?"<>|()]+/g, ' ').replace(/\s+/g, ' ').trim();
-      return 'Excel (' + __dl + ') (' + __stLabel + ') ' + __tgl + ' ' + __jam + '.xlsx';
-    })();
+            const rawCustom = (document.getElementById('exp_pdf_filename')?.value || '').trim();
+            const cleanCustom = rawCustom.replace(/(\s*\.(xlsx|xls|pdf))+$/i, '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
+            if (cleanCustom) return cleanCustom + '.xlsx';
+
+            const now = new Date();
+            const p = (n) => String(n).padStart(2, '0');
+            const tgl = `${p(now.getDate())}-${p(now.getMonth() + 1)}-${now.getFullYear()}`;
+            const jam = `${p(now.getHours())}.${p(now.getMinutes())}`;
+            const clientLabel = cleanFilePart(filters.client === 'ALL' ? 'Semua Client' : filters.client) || 'Semua Client';
+
+            if (filters.mode === 'dailylog') {
+                return `Excel (Daily Log) (${clientLabel}) ${tgl} ${jam}.xlsx`;
+            }
+            const dlBase = filters.includeDlSheet ? 'Dengan Daily Log' : 'Tanpa Daily Log';
+            const dl = filters.mode === 'history' ? `History - ${dlBase}` : dlBase;
+            const stLabel = getStatusShortLabel();
+            return `Excel (${dl}) (${clientLabel}) (${stLabel}) ${tgl} ${jam}.xlsx`;
+        })();
+
         XLSX.writeFile(wb, fname);
     } catch (err) {
         alert('❌ Gagal membuat Excel: ' + err.message);
@@ -4055,6 +4189,44 @@ async function preloadPhotoMap(urls) {
     return map;
 }
 
+function buildPdfDetailTableRowsHtml(rows) {
+    return rows.map((r, i) => `<tr style="page-break-inside:avoid;">
+        <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${i + 1}</td>
+        <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.waktuTampil)}</td>
+        <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.client || '-')}</b><br><span style="color:#64748b;">${escapeHtmlText(r.collectorName)}</span></td>
+        <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.debiturName)}</b><br><span style="color:#64748b;">${escapeHtmlText(r.userIdCard)}</span></td>
+        <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.aksi)}</b><br>${escapeHtmlText(r.status)}${r.tglJanji ? `<br><span style="color:#c2410c;">PTP: ${escapeHtmlText(r.tglJanji)}</span>` : ''}</td>
+        <td style="padding:4px;border:1px solid #e2e8f0;text-align:right;font-weight:700;">${r.nominal !== null ? escapeHtmlText(formatRupiahDisplay(r.nominal)) : '-'}</td>
+        <td style="padding:4px;border:1px solid #e2e8f0;">${r.titipPesan ? `<b style="color:#b45309;">[Titip]: ${escapeHtmlText(r.titipPesan)}</b><br>` : ''}${escapeHtmlText(r.catatan || '-')}</td>
+        <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${r.fotoUrl ? `<a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;text-decoration:underline;">Buka</a>` : '-'}</td>
+    </tr>`).join('');
+}
+
+function buildPdfSectionHtml(title, borderColor, rows, emptyMsg) {
+    if (!rows || rows.length === 0) {
+        return `<div style="margin:12px 0;page-break-inside:avoid;">
+            <h3 style="font-size:10.5px;font-weight:900;color:#0B1B3D;margin:0 0 4px;padding-left:8px;border-left:4px solid ${borderColor};text-transform:uppercase;">${escapeHtmlText(title)} (0 Baris)</h3>
+            <div style="font-size:8.5px;color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:7px 10px;">${escapeHtmlText(emptyMsg || 'Tidak ada data pada kategori ini.')}</div>
+        </div>`;
+    }
+    return `<div style="margin:12px 0;">
+        <h3 style="font-size:10.5px;font-weight:900;color:#0B1B3D;margin:0 0 5px;padding-left:8px;border-left:4px solid ${borderColor};text-transform:uppercase;">${escapeHtmlText(title)} (${rows.length.toLocaleString('id-ID')} Baris)</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:8.2px;">
+            <thead><tr style="background:#f1f5f9;color:#0B1B3D;">
+                <th style="padding:5px;border:1px solid #cbd5e1;width:24px;">No</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;width:85px;">Waktu</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;width:110px;">Client / Kolektor</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;width:130px;">Debitur / ID</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;width:102px;">Aksi / Status</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;width:82px;">Nominal</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;">Titip Pesan & Catatan</th>
+                <th style="padding:5px;border:1px solid #cbd5e1;width:42px;">Foto</th>
+            </tr></thead>
+            <tbody>${buildPdfDetailTableRowsHtml(rows)}</tbody>
+        </table>
+    </div>`;
+}
+
 window.exportLaporanPDF = async function() {
     if (typeof window.html2pdf === 'undefined') {
         alert('❌ Library PDF (html2pdf.js) belum termuat. Cek koneksi internet lalu refresh.');
@@ -4074,11 +4246,11 @@ window.exportLaporanPDF = async function() {
         const photoMap = filters.pdfWithPhoto ? await preloadPhotoMap(dataset.uniquePhotoUrls) : new Map();
         setExportLoading(true, 'Merender halaman PDF...');
 
-        const { kpiList, totals } = buildCollectorKpi(dataset.rows, filters.mode);
+        const { kpiList, totals } = buildClientKpi(dataset.rows, filters.mode);
         const subtitle = getExportFilterSubtitle(filters);
         const exportedAt = new Date().toLocaleString('id-ID');
         const judulMode = filters.mode === 'history'
-            ? 'LAPORAN AKTIVITAS / HISTORY KOLEKTOR'
+            ? 'LAPORAN AKTIVITAS / HISTORY'
             : (filters.mode === 'aktif' ? 'LAPORAN PENUGASAN AKTIF' : 'LAPORAN DAILY LOG KOLEKTOR');
 
         const reportDiv = document.createElement('div');
@@ -4090,7 +4262,7 @@ window.exportLaporanPDF = async function() {
 
         let cardsHtml = '';
         let kpiTableHtml = '';
-        let detailTableHtml = '';
+        let detailSectionsHtml = '';
 
         if (filters.mode === 'dailylog') {
             cardsHtml = `
@@ -4103,7 +4275,7 @@ window.exportLaporanPDF = async function() {
             kpiTableHtml = `
                 <table style="width:100%;border-collapse:collapse;font-size:9.5px;margin-bottom:14px;">
                     <thead><tr style="background:#0B1B3D;color:#fff;">
-                        <th style="padding:6px;text-align:left;border:1px solid #cbd5e1;">Kolektor</th>
+                        <th style="padding:6px;text-align:left;border:1px solid #cbd5e1;">Client / Bank</th>
                         <th style="padding:6px;border:1px solid #cbd5e1;">Total Log</th>
                         <th style="padding:6px;border:1px solid #cbd5e1;">Manual</th>
                         <th style="padding:6px;border:1px solid #cbd5e1;">Otomatis</th>
@@ -4117,26 +4289,34 @@ window.exportLaporanPDF = async function() {
                             <td style="padding:5px;border:1px solid #e2e8f0;text-align:center;">${k.auto}</td>
                             <td style="padding:5px;border:1px solid #e2e8f0;text-align:center;">${k.foto}</td>
                         </tr>`).join('')}
+                        <tr style="background:#f1f5f9;font-weight:900;">
+                            <td style="padding:5px;border:1px solid #cbd5e1;">TOTAL</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.total}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.manual}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.auto}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.foto}</td>
+                        </tr>
                     </tbody>
                 </table>`;
-            detailTableHtml = `
+            detailSectionsHtml = `
+                <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;margin:12px 0 6px;text-transform:uppercase;">Detail Daily Log (${dataset.rows.length} Baris)</h3>
                 <table style="width:100%;border-collapse:collapse;font-size:8.5px;">
                     <thead><tr style="background:#f1f5f9;color:#0B1B3D;">
                         <th style="padding:5px;border:1px solid #cbd5e1;width:28px;">No</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;width:95px;">Tanggal/Waktu</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:110px;">Kolektor</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:120px;">Client / Kolektor</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;width:105px;">Jenis / Sumber</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:130px;">Debitur / Lokasi</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:120px;">Debitur / Lokasi</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;">Titip Pesan & Catatan</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:55px;">Foto</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;width:50px;">Foto</th>
                     </tr></thead>
                     <tbody>
                         ${dataset.rows.map((r, i) => `<tr style="page-break-inside:avoid;">
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${i + 1}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.waktuTampil)}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(r.collectorName)}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(getClientDisplayName(r.client, 'dailylog'))}</b><br><span style="color:#64748b;">${escapeHtmlText(r.collectorName)}</span></td>
                             <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.jenisAktivitas)}<br><span style="color:#64748b;">${r.sumber === 'otomatis_kunjungan' ? 'Otomatis' : 'Manual'}</span></td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;">${r.debiturName ? `<b>${escapeHtmlText(r.debiturName)}</b><br>${escapeHtmlText(r.client)}` : ''}${r.lokasiArea ? `<br>${escapeHtmlText(r.lokasiArea)}` : ''}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;">${r.debiturName ? `<b>${escapeHtmlText(r.debiturName)}</b>` : ''}${r.lokasiArea ? `<br>${escapeHtmlText(r.lokasiArea)}` : ''}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;">${r.titipPesan ? `<b style="color:#b45309;">[Titip]: ${escapeHtmlText(r.titipPesan)}</b><br>` : ''}${escapeHtmlText(r.catatan || '-')}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${r.fotoUrl ? `<a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;text-decoration:underline;">Buka</a>` : '-'}</td>
                         </tr>`).join('')}
@@ -4145,17 +4325,18 @@ window.exportLaporanPDF = async function() {
         } else {
             cardsHtml = `
                 <div style="display:flex;gap:10px;margin:14px 0;">
-                    <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#64748b;font-weight:700;text-transform:uppercase;">Total Baris</div><div style="font-size:18px;font-weight:900;color:#0B1B3D;">${totals.total}</div></div>
+                    <div style="flex:1;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#64748b;font-weight:700;text-transform:uppercase;">Total Baris</div><div style="font-size:18px;font-weight:900;color:#0B1B3D;">${totals.total.toLocaleString('id-ID')}</div></div>
                     <div style="flex:1;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#047857;font-weight:700;text-transform:uppercase;">Nominal Masuk (Lunas+Cicil)</div><div style="font-size:14px;font-weight:900;color:#065f46;">${escapeHtmlText(formatRupiahDisplay(totals.nominalMasuk))}</div></div>
                     <div style="flex:1;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#1d4ed8;font-weight:700;text-transform:uppercase;">Lunas / Cicil</div><div style="font-size:18px;font-weight:900;color:#1e40af;">${totals.lunas} / ${totals.cicil}</div></div>
                     <div style="flex:1;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px;"><div style="font-size:9px;color:#c2410c;font-weight:700;text-transform:uppercase;">PTP / Gagal</div><div style="font-size:18px;font-weight:900;color:#E65C00;">${totals.ptp} / ${totals.gagal}</div></div>
                 </div>`;
             kpiTableHtml = `
-                <table style="width:100%;border-collapse:collapse;font-size:9px;margin-bottom:14px;">
+                <table style="width:100%;border-collapse:collapse;font-size:8.8px;margin-bottom:14px;">
                     <thead><tr style="background:#0B1B3D;color:#fff;">
-                        <th style="padding:5px;text-align:left;border:1px solid #cbd5e1;">Kolektor</th>
+                        <th style="padding:5px;text-align:left;border:1px solid #cbd5e1;">Client / Bank</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;">Baris</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;">Kunjungan</th>
+                        <th style="padding:5px;border:1px solid #cbd5e1;">Menunggu</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;">PTP</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;">Cicil</th>
                         <th style="padding:5px;border:1px solid #cbd5e1;">Lunas</th>
@@ -4169,6 +4350,7 @@ window.exportLaporanPDF = async function() {
                             <td style="padding:4px 5px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(k.name)}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.total}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.kunjungan}</td>
+                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.menunggu}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.ptp}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.cicil}</td>
                             <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${k.lunas}</td>
@@ -4181,6 +4363,7 @@ window.exportLaporanPDF = async function() {
                             <td style="padding:5px;border:1px solid #cbd5e1;">TOTAL</td>
                             <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.total}</td>
                             <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.kunjungan}</td>
+                            <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.menunggu}</td>
                             <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.ptp}</td>
                             <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.cicil}</td>
                             <td style="padding:5px;border:1px solid #cbd5e1;text-align:center;">${totals.lunas}</td>
@@ -4191,31 +4374,40 @@ window.exportLaporanPDF = async function() {
                         </tr>
                     </tbody>
                 </table>`;
-            detailTableHtml = `
-                <table style="width:100%;border-collapse:collapse;font-size:8.2px;">
-                    <thead><tr style="background:#f1f5f9;color:#0B1B3D;">
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:24px;">No</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:85px;">Waktu</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:95px;">Kolektor</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:140px;">Client & Debitur</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:105px;">Aksi / Status</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:82px;">Nominal</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;">Titip Pesan & Catatan</th>
-                        <th style="padding:5px;border:1px solid #cbd5e1;width:42px;">Foto</th>
-                    </tr></thead>
-                    <tbody>
-                        ${dataset.rows.map((r, i) => `<tr style="page-break-inside:avoid;">
-                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${i + 1}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;">${escapeHtmlText(r.waktuTampil)}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;font-weight:700;">${escapeHtmlText(r.collectorName)}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.debiturName)}</b><br><span style="color:#64748b;">${escapeHtmlText(r.client)} | ${escapeHtmlText(r.userIdCard)}</span></td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;"><b>${escapeHtmlText(r.aksi)}</b><br>${escapeHtmlText(r.status)}${r.tglJanji ? `<br><span style="color:#c2410c;">PTP: ${escapeHtmlText(r.tglJanji)}</span>` : ''}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:right;font-weight:700;">${r.nominal !== null ? escapeHtmlText(formatRupiahDisplay(r.nominal)) : '-'}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;">${r.titipPesan ? `<b style="color:#b45309;">[Titip]: ${escapeHtmlText(r.titipPesan)}</b><br>` : ''}${escapeHtmlText(r.catatan || '-')}</td>
-                            <td style="padding:4px;border:1px solid #e2e8f0;text-align:center;">${r.fotoUrl ? `<a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;text-decoration:underline;">Buka</a>` : '-'}</td>
-                        </tr>`).join('')}
-                    </tbody>
-                </table>`;
+
+            const cats = splitReportRowsByCategory(dataset.rows);
+            const showAllSections = (filters.status === 'ALL' || filters.status === 'Sudah Dikerjakan');
+            const sections = [];
+
+            if (showAllSections || cats.ptp.length > 0) {
+                sections.push(buildPdfSectionHtml('Janji Bayar (PTP)', '#E65C00', cats.ptp, 'Tidak ada data Janji Bayar (PTP).'));
+            }
+            if (showAllSections || cats.cicilLunas.length > 0) {
+                sections.push(buildPdfSectionHtml('Cicil / Sebagian & Lunas', '#16a34a', cats.cicilLunas, 'Tidak ada data Cicil / Sebagian maupun Lunas.'));
+            }
+            if (showAllSections || cats.titip.length > 0) {
+                sections.push(buildPdfSectionHtml('Titip Pesan', '#d97706', cats.titip, 'Tidak ada data Titip Pesan.'));
+            }
+            if (showAllSections || cats.gagal.length > 0) {
+                sections.push(buildPdfSectionHtml('Gagal / Invalid', '#dc2626', cats.gagal, 'Tidak ada data Gagal / Invalid.'));
+            }
+            if (cats.lainnya.length > 0) {
+                sections.push(buildPdfSectionHtml('Lainnya', '#475569', cats.lainnya, 'Tidak ada data lainnya.'));
+            }
+            if (cats.menunggu.length > 0) {
+                const printMenungguFull = (filters.status === 'Ditugaskan' || dataset.rows.length <= EXPORT_LIMITS.pdfDanger);
+                if (printMenungguFull) {
+                    sections.push(buildPdfSectionHtml('Penugasan Menunggu / Belum Dikerjakan', '#64748b', cats.menunggu, 'Tidak ada data menunggu.'));
+                } else {
+                    sections.push(`<div style="margin:12px 0;page-break-inside:avoid;">
+                        <h3 style="font-size:10.5px;font-weight:900;color:#0B1B3D;margin:0 0 4px;padding-left:8px;border-left:4px solid #64748b;text-transform:uppercase;">Penugasan Menunggu / Belum Dikerjakan (${cats.menunggu.length.toLocaleString('id-ID')} Baris)</h3>
+                        <div style="font-size:8.8px;color:#475569;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;">
+                            Dirangkum otomatis agar file PDF tidak hang/terpotong (total data &gt; ${EXPORT_LIMITS.pdfDanger} baris). Untuk daftar lengkap seluruh baris Menunggu, gunakan <b>Export Excel</b> (sheet <b>Penugasan Aktif</b>) atau filter <b>Status Hasil = Menunggu Dikerjakan</b>.
+                        </div>
+                    </div>`);
+                }
+            }
+            detailSectionsHtml = sections.join('');
         }
 
         let photoAppendixHtml = '';
@@ -4232,7 +4424,7 @@ window.exportLaporanPDF = async function() {
                         : `<div style="height:150px;display:flex;align-items:center;justify-content:center;background:#e2e8f0;border-radius:6px;font-size:9px;color:#475569;text-align:center;padding:8px;">Foto gagal dimuat (CORS/jaringan).<br><a href="${escapeHtmlText(r.fotoUrl)}" style="color:#2563eb;">Buka Link Foto</a></div>`}
                     <div style="font-size:8px;margin-top:5px;line-height:1.35;">
                         <b>${escapeHtmlText(r.debiturName || r.collectorName)}</b><br>
-                        <span style="color:#64748b;">${escapeHtmlText(r.collectorName)} • ${escapeHtmlText(r.waktuTampil)}</span>
+                        <span style="color:#64748b;">${escapeHtmlText(r.client || '-')} • ${escapeHtmlText(r.collectorName)} • ${escapeHtmlText(r.waktuTampil)}</span>
                     </div>
                 </div>`);
             }
@@ -4252,39 +4444,30 @@ window.exportLaporanPDF = async function() {
                 <div style="text-align:right;font-size:9px;color:#64748b;">Diekspor pada:<br><b>${escapeHtmlText(exportedAt)}</b></div>
             </div>
             ${cardsHtml}
-            <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;margin:10px 0 6px;text-transform:uppercase;">Ringkasan Per Kolektor</h3>
+            <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;margin:10px 0 6px;text-transform:uppercase;">Ringkasan Per Client / Bank</h3>
             ${kpiTableHtml}
-            <h3 style="font-size:11px;font-weight:900;color:#0B1B3D;margin:12px 0 6px;text-transform:uppercase;">Detail Laporan (${dataset.rows.length} Baris)</h3>
-            ${detailTableHtml}
+            ${detailSectionsHtml}
             ${photoAppendixHtml}
             <p style="font-size:8px;color:#94a3b8;margin-top:16px;text-align:center;">Dokumen dihasilkan otomatis oleh Aviando Collector System (ACS).</p>
         `;
 
-        const colObj = filters.kolektor !== 'ALL' ? collectorById.get(String(filters.kolektor)) : null;
-        const __defaultPdfName = (() => {
-      const __foto = document.getElementById('exp_pdf_with_photo')?.checked ? 'Dengan Foto' : 'Tanpa Foto';
-      const __stEl = document.getElementById('exp_status');
-      const __stVal = (__stEl?.value || 'ALL').trim();
-      const __stTxt = (__stEl?.selectedOptions?.[0]?.textContent || __stVal).trim();
-      let __stLabel = __stTxt;
-      if (__stVal === 'ALL') __stLabel = 'Semua Status';
-      else if (__stVal === 'Sudah Dikerjakan') __stLabel = 'Semua Status Sudah Dikerjakan';
-      else if (/janji bayar/i.test(__stTxt)) __stLabel = 'PTP';
-      else if (/gagal|invalid/i.test(__stTxt)) __stLabel = 'Invalid';
-      else if (/lunas/i.test(__stTxt)) __stLabel = 'Lunas';
-      else if (/cicil/i.test(__stTxt)) __stLabel = 'Cicil';
-      else if (/titip pesan/i.test(__stTxt)) __stLabel = 'Titip Pesan';
-      else if (/menunggu|ditugaskan/i.test(__stTxt)) __stLabel = 'Menunggu';
-      __stLabel = __stLabel.replace(/[\\/:*?"<>|()]+/g, ' ').replace(/\s+/g, ' ').trim();
-      const __now = new Date();
-      const __p = (n) => String(n).padStart(2, '0');
-      const __tgl = __p(__now.getDate()) + '-' + __p(__now.getMonth() + 1) + '-' + __now.getFullYear();
-      const __jam = __p(__now.getHours()) + '.' + __p(__now.getMinutes());
-      return 'PDF (' + __foto + ') (' + __stLabel + ') ' + __tgl + ' ' + __jam + '.pdf';
-    })();
-    const __rawCustomPdf = (document.getElementById('exp_pdf_filename')?.value || '').trim();
-    const __cleanCustomPdf = __rawCustomPdf.replace(/(\s*\.pdf)+$/i, '').replace(/[\\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
-    const fname = __cleanCustomPdf ? `${__cleanCustomPdf}.pdf` : __defaultPdfName;
+        const defaultPdfName = (() => {
+            const foto = filters.pdfWithPhoto ? 'Dengan Foto' : 'Tanpa Foto';
+            const clientLabel = cleanFilePart(filters.client === 'ALL' ? 'Semua Client' : filters.client) || 'Semua Client';
+            const now = new Date();
+            const p = (n) => String(n).padStart(2, '0');
+            const tgl = `${p(now.getDate())}-${p(now.getMonth() + 1)}-${now.getFullYear()}`;
+            const jam = `${p(now.getHours())}.${p(now.getMinutes())}`;
+            if (filters.mode === 'dailylog') {
+                return `PDF (Daily Log - ${foto}) (${clientLabel}) ${tgl} ${jam}.pdf`;
+            }
+            const modePrefix = filters.mode === 'history' ? 'History - ' : '';
+            const stLabel = getStatusShortLabel();
+            return `PDF (${modePrefix}${foto}) (${clientLabel}) (${stLabel}) ${tgl} ${jam}.pdf`;
+        })();
+        const rawCustomPdf = (document.getElementById('exp_pdf_filename')?.value || '').trim();
+        const cleanCustomPdf = rawCustomPdf.replace(/(\s*\.(pdf|xlsx|xls))+$/i, '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/\.+$/g, '').trim();
+        const fname = cleanCustomPdf ? `${cleanCustomPdf}.pdf` : defaultPdfName;
         const canvasScale = dataset.rows.length > EXPORT_LIMITS.pdfWarn ? 1.2 : 1.6;
 
         const opt = {
@@ -4303,6 +4486,7 @@ window.exportLaporanPDF = async function() {
         setExportLoading(false);
     }
 };
+
 
 window.exportDebiturPDF = async function() {
     if (typeof window.html2pdf === 'undefined') {
